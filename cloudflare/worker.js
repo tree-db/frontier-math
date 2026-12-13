@@ -1,4 +1,4 @@
-const ORIGIN = "https://snissn.github.io/frontier-math";
+const ORIGIN = "https://tree-db.github.io/frontier-math";
 
 export default {
   async fetch(request) {
