@@ -1,4 +1,4 @@
-name: Frontier Math Index, Release & Pages
+name: Stage Frontier Math Index
 
 on:
   push:
@@ -16,16 +16,14 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
-  pages: write
-  id-token: write
+  contents: read
 
 concurrency:
-  group: frontier-math-pages
+  group: frontier-math-stage-index
   cancel-in-progress: false
 
 jobs:
-  build-and-publish:
+  stage-index:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout snissn/frontier-math
@@ -135,43 +133,26 @@ jobs:
             --out /tmp/site/SKILL.md
           du -sh /tmp/site /tmp/site/release /tmp/site/wasm
 
-      - name: Publish rolling GitHub Release (treedb-index-latest)
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          TAG="treedb-index-latest"
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" \
-              /tmp/dist/data/formal-papers-treedb.tar.gz \
-              /tmp/dist/data/formal-papers-meta.tar.gz \
-              /tmp/dist/data/manifest.json \
-              /tmp/dist/data/SHA256SUMS \
-              --clobber
-          else
-            gh release create "$TAG" \
-              /tmp/dist/data/formal-papers-treedb.tar.gz \
-              /tmp/dist/data/formal-papers-meta.tar.gz \
-              /tmp/dist/data/manifest.json \
-              /tmp/dist/data/SHA256SUMS \
-              --title "Frontier Math TreeDB Index (Latest)" \
-              --notes "Automated multi-lab TreeDB WASM search index across Google DeepMind, OpenAI, Anthropic, and Axiom."
-          fi
-
-      - name: Configure Pages
-        uses: actions/configure-pages@v5
-
-      - name: Upload Pages artifact
-        uses: actions/upload-pages-artifact@v3
+      - name: Upload staged site
+        uses: actions/upload-artifact@v4
         with:
+          name: frontier-index-site
           path: /tmp/site
+          compression-level: 0
+          if-no-files-found: error
 
-  deploy:
-    needs: build-and-publish
-    runs-on: ubuntu-latest
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
-    steps:
-      - name: Deploy to GitHub Pages
-        id: deployment
-        uses: actions/deploy-pages@v4
+      - name: Upload offline TreeDB pack
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontier-index-offline-pack
+          path: /tmp/dist/data/formal-papers-treedb.tar.gz
+          compression-level: 0
+          if-no-files-found: error
+
+      - name: Upload canonical TreeDB snapshot
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontier-index-snapshot
+          path: /tmp/dist/data/snapshot
+          compression-level: 0
+          if-no-files-found: error

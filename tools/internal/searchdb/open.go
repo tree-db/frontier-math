@@ -1,7 +1,7 @@
 package searchdb
 
 import (
-	"github.com/snissn/gomap/TreeDB/readonly"
+	"treedb.dev/readonly"
 )
 
 // OpenReadOnly opens a compacted TreeDB database in minimal read-only mode

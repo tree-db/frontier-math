@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"github.com/snissn/frontier-math/tools/internal/leanparse"
-	"github.com/snissn/gomap/TreeDB/iterator"
+	"treedb.dev/engine/iterator"
 )
 
 const (

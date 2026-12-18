@@ -538,7 +538,7 @@ func TestServer_RemoteBackedEndToEndSearch(t *testing.T) {
 	eng, err := remotestore.OpenEngine(context.Background(), remotestore.OpenOptions{
 		ManifestURL: httpSrv.URL + mountPrefix + "manifest.json",
 		CacheDir:    filepath.Join(t.TempDir(), "cache"),
-		HTTPClient:  httpSrv.Client(),
+		Transport:   httpSrv.Client().Transport,
 	})
 	if err != nil {
 		t.Fatalf("remotestore.OpenEngine: %v", err)

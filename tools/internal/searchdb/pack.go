@@ -5,6 +5,7 @@ package searchdb
 import (
 	"archive/tar"
 	"compress/gzip"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -16,10 +17,13 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"treedb.dev/objstore"
 )
 
 const (
 	DefaultPackFileName = "formal-papers-treedb.tar.gz"
+	RemoteSnapshotDir   = "snapshot"
 	DefaultMaxPackMB    = 750
 	MaxIndexDBBytes     = 128 << 20 // 128 MiB ceiling for browser Wasm heap
 	maxUnpackedTotal    = 2 << 30   // 2 GiB unpacked ceiling for multi-lab index verify
@@ -298,6 +302,16 @@ func PackDir(workDir, outDir string, manifest *Manifest, maxPackMB int) (*Manife
 	}
 
 	return &outManifest, nil
+}
+
+// ExportRemoteSnapshot publishes the quiesced database under a separate
+// staging root so the canonical pointer cannot overwrite the legacy manifest
+// used by existing browser assets and the skill renderer.
+func ExportRemoteSnapshot(ctx context.Context, workDir, outDir string) error {
+	_, err := objstore.ExportStaticWithOptions(ctx, workDir, filepath.Join(outDir, RemoteSnapshotDir), objstore.StaticOptions{
+		PublicFiles: true,
+	})
+	return err
 }
 
 // UnpackTarGz extracts packPath into destDir, failing closed on path traversal,

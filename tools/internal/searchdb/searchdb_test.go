@@ -20,8 +20,8 @@ import (
 	"time"
 
 	"github.com/snissn/frontier-math/tools/internal/leanparse"
-	"github.com/snissn/gomap/TreeDB/iterator"
-	"github.com/snissn/gomap/TreeDB/readonly"
+	"treedb.dev/engine/iterator"
+	"treedb.dev/readonly"
 )
 
 func createSampleRepo(t *testing.T) string {

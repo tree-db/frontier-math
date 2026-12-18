@@ -10,7 +10,7 @@ import (
 	"math/rand"
 	"slices"
 
-	treedb "github.com/snissn/gomap/TreeDB"
+	treedb "treedb.dev"
 )
 
 type buildCand struct {

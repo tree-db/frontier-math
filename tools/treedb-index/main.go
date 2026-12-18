@@ -282,6 +282,9 @@ func runBuild(args []string, _ io.Writer, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
+	if err := searchdb.ExportRemoteSnapshot(context.Background(), scratch, *outDir); err != nil {
+		return fmt.Errorf("export static TreeDB snapshot: %w", err)
+	}
 
 	fmt.Fprintf(stderr, "built %s in %s: files=%d decls=%d mega=%d annotated=%d index.db=%dB pack=%dB (%.2f MiB)\n",
 		filepath.Join(*outDir, packed.PackFile),
@@ -331,6 +334,9 @@ func runEmbedImport(args []string, _ io.Writer, stderr io.Writer) error {
 	packed, err := searchdb.PackDir(*workDir, *outDir, &manifest, *maxPackMB)
 	if err != nil {
 		return err
+	}
+	if err := searchdb.ExportRemoteSnapshot(context.Background(), *workDir, *outDir); err != nil {
+		return fmt.Errorf("export static TreeDB snapshot: %w", err)
 	}
 	fmt.Fprintf(stderr, "packed %s: files=%d decls=%d index.db=%dB pack=%dB (%.2f MiB)\n",
 		filepath.Join(*outDir, packed.PackFile),

@@ -11,7 +11,7 @@ import (
 	"syscall/js"
 
 	"github.com/snissn/frontier-math/tools/internal/searchdb"
-	"github.com/snissn/gomap/TreeDB/readonly"
+	"treedb.dev/readonly"
 )
 
 type request struct {

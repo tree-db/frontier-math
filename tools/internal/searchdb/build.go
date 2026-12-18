@@ -16,7 +16,7 @@ import (
 	"time"
 
 	"github.com/snissn/frontier-math/tools/internal/leanparse"
-	treedb "github.com/snissn/gomap/TreeDB"
+	treedb "treedb.dev"
 )
 
 // SourceSpec describes one upstream frontier AI lab repository to index.

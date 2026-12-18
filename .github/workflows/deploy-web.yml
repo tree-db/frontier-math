@@ -1,4 +1,4 @@
-name: Deploy Web & WASM
+name: Stage Web & WASM
 
 on:
   push:
@@ -12,15 +12,13 @@ on:
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 concurrency:
-  group: frontier-math-pages
+  group: frontier-math-stage-web
   cancel-in-progress: false
 
 jobs:
-  deploy-web:
+  stage-web:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout snissn/frontier-math
@@ -151,21 +149,10 @@ jobs:
             --skill web/SKILL.md \
             --out /tmp/site/SKILL.md
 
-      - name: Configure Pages
-        uses: actions/configure-pages@v5
-
-      - name: Upload Pages artifact
-        uses: actions/upload-pages-artifact@v3
+      - name: Upload staged site
+        uses: actions/upload-artifact@v4
         with:
+          name: frontier-web-site
           path: /tmp/site
-
-  deploy:
-    needs: deploy-web
-    runs-on: ubuntu-latest
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
-    steps:
-      - name: Deploy to GitHub Pages
-        id: deployment
-        uses: actions/deploy-pages@v4
+          compression-level: 0
+          if-no-files-found: error
