@@ -1,6 +1,10 @@
 # Frontier AI Lab Formal Math Atlas (`math.treedb.dev`)
 
-Zero-server, instant browser search and scholarly atlas across frontier AI lab formal-math papers and manuscripts, powered by **TreeDB `TreeDB/readonly` WebAssembly (`~5.1 MiB` raw / `~1.4 MiB` gzip)** + **OPFS lazy HTTP `206 Range` caching**.
+The Atlas builds a searchable TreeDB snapshot of formal-math papers. The CLI,
+MCP server and browser share the upstream remote reader. The browser runs
+Go WASM in a worker and caches requested ranges in OPFS.
+
+This branch is a staging candidate. See [release checks](STAGING.md) before using it.
 
 ## Indexed Frontier AI Lab Sources (`repos.json`)
 

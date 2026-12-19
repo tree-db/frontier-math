@@ -1,42 +1,38 @@
-const ORIGIN = "https://tree-db.github.io/frontier-math";
+import release from "./remote_http.mjs";
+
+import legacy from "./legacy.mjs";
+
+const origin = "https://tree-db.github.io/frontier-math";
+const config = {
+  PUBLIC_PREFIX: "/release",
+  ORIGIN_PREFIX: origin + "/release",
+};
 
 export default {
   async fetch(request) {
-    const inUrl = new URL(request.url);
-    const targetUrl = ORIGIN + inUrl.pathname + inUrl.search;
-
-    const isSegment = inUrl.pathname.endsWith(".log") || request.headers.has("Range");
-    const hasVersion = inUrl.searchParams.has("v");
-    const headers = new Headers(request.headers);
-    headers.delete("Host");
-    if (isSegment) {
-      // Prevent upstream gzip compression on byte-range .log segments.
-      headers.set("Accept-Encoding", "identity");
+    const url = new URL(request.url);
+    if (url.pathname === "/release" || url.pathname.startsWith("/release/")) {
+      const alias = legacy[url.pathname];
+      if (alias && ["GET", "HEAD"].includes(request.method)) {
+        url.pathname = alias;
+        return release.fetch(new Request(url, request), config);
+      }
+      return release.fetch(request, config);
     }
-
-    const upstream = await fetch(targetUrl, {
+    if (!["GET", "HEAD"].includes(request.method)) {
+      return new Response(null, {
+        status: 405,
+        headers: { Allow: "GET, HEAD" },
+      });
+    }
+    const response = await fetch(origin + url.pathname + url.search, {
       method: request.method,
-      headers,
-      redirect: "follow",
-      cf: hasVersion ? undefined : { cacheTtl: 0, cacheEverything: false },
+      redirect: "manual",
+      cache: "no-store",
     });
-
-    const outHeaders = new Headers(upstream.headers);
-    if (isSegment) {
-      outHeaders.delete("Content-Encoding");
-      outHeaders.set("Content-Type", "application/octet-stream");
-    }
-    if (hasVersion) {
-      outHeaders.set("Cache-Control", "public, max-age=31536000, immutable");
-    } else {
-      outHeaders.set("Cache-Control", "public, max-age=0, must-revalidate");
-    }
-    outHeaders.set("Access-Control-Allow-Origin", "*");
-
-    return new Response(upstream.body, {
-      status: upstream.status,
-      statusText: upstream.statusText,
-      headers: outHeaders,
-    });
+    const headers = new Headers(response.headers);
+    headers.set("Cache-Control", response.ok ? "no-cache" : "no-store");
+    headers.set("Access-Control-Allow-Origin", "*");
+    return new Response(response.body, { status: response.status, headers });
   },
 };

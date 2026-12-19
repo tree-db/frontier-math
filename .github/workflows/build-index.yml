@@ -42,6 +42,9 @@ jobs:
           GOOS=js GOARCH=wasm go vet ./treedb-wasm
           go test ./...
 
+      - name: Verify the module-provided Worker
+        run: cloudflare/stage.sh
+
       - name: Cache cloned frontier math repositories
         uses: actions/cache@v4
         with:
@@ -103,7 +106,7 @@ jobs:
           PY
           rm -rf /tmp/smoke_db /tmp/smoke_pack.json /tmp/smoke_db.json /tmp/smoke_stats.json
 
-      - name: Build slim TreeDB/readonly WASM (~5.1 MiB raw / 1.4 MiB gzip)
+      - name: Build TreeDB snapshot reader for WASM
         working-directory: tools
         run: |
           GOOS=js GOARCH=wasm go build -trimpath -ldflags="-s -w" -o /tmp/dist/wasm/treedb.wasm ./treedb-wasm
@@ -122,15 +125,14 @@ jobs:
           sdk="$(cd tools && go list -m -f '{{.Dir}}' treedb.dev)"
           cp "$sdk/examples/treedb_browser/opfs.js" "$sdk/examples/remote_snapshot/cache.js" /tmp/site/
           rm -rf /tmp/site/test
-          mkdir -p /tmp/site/wasm /tmp/site/release
+          mkdir -p /tmp/site/wasm
           cp /tmp/dist/wasm/treedb.wasm /tmp/site/wasm/
           cp /tmp/dist/wasm/wasm_exec.js /tmp/site/wasm/
-          cp /tmp/dist/data/manifest.json /tmp/site/release/
-          cp /tmp/dist/data/formal-papers-meta.tar.gz /tmp/site/release/
-          cp -r /tmp/dist/data/segments /tmp/site/release/
-          cp /tmp/dist/data/SHA256SUMS /tmp/site/release/
+          # Candidate only. Promotion must also retain earlier exports and legacy URLs.
+          python3 scripts/stage_retained.py /tmp/dist/data/snapshot /tmp/site/release --budget 1000000000
+          cp /tmp/dist/data/manifest.json /tmp/site/frontier.json
           python3 scripts/render_skill_md.py \
-            --manifest /tmp/site/release/manifest.json \
+            --manifest /tmp/site/frontier.json \
             --skill web/SKILL.md \
             --out /tmp/site/SKILL.md
           du -sh /tmp/site /tmp/site/release /tmp/site/wasm
@@ -148,13 +150,5 @@ jobs:
         with:
           name: frontier-index-offline-pack
           path: /tmp/dist/data/formal-papers-treedb.tar.gz
-          compression-level: 0
-          if-no-files-found: error
-
-      - name: Upload canonical TreeDB snapshot
-        uses: actions/upload-artifact@v4
-        with:
-          name: frontier-index-snapshot
-          path: /tmp/dist/data/snapshot
           compression-level: 0
           if-no-files-found: error

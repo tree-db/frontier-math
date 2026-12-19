@@ -9,9 +9,15 @@ on:
       - "scripts/render_skill_md.py"
       - ".github/workflows/deploy-web.yml"
   workflow_dispatch:
+    inputs:
+      index_run:
+        description: Optional successful build-index run ID for a complete preview
+        required: false
+        type: string
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: frontier-math-stage-web
@@ -34,6 +40,7 @@ jobs:
         working-directory: tools
         run: |
           mkdir -p /tmp/site/wasm
+          go mod download treedb.dev
           sdk="$(go list -m -f '{{.Dir}}' treedb.dev)"
           cp "$sdk/examples/treedb_browser/opfs.js" "$sdk/examples/remote_snapshot/cache.js" /tmp/site/
           GOOS=js GOARCH=wasm go vet ./treedb-wasm
@@ -52,102 +59,22 @@ jobs:
           cp -r web/* /tmp/site/
           rm -rf /tmp/site/test
 
-      - name: Download live release pack metadata & segments
+      - name: Download one pinned staging artifact
+        if: inputs.index_run != ''
+        uses: actions/download-artifact@v4
+        with:
+          name: frontier-index-site
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.index_run }}
+          path: /tmp/index
+
+      - name: Verify the preview and stamp domain metadata
+        if: inputs.index_run != ''
         run: |
-          python3 - <<'PY'
-          import concurrent.futures
-          import hashlib
-          import json
-          import pathlib
-          import subprocess
-          import sys
-          import tarfile
-
-          BASE_ORIGIN = "https://math.treedb.dev"
-          BASE_RELEASE = f"{BASE_ORIGIN}/release"
-          OUT_DIR = pathlib.Path("/tmp/site/release")
-          OUT_DIR.mkdir(parents=True, exist_ok=True)
-
-          def download(url: str, dest: pathlib.Path) -> None:
-              dest.parent.mkdir(parents=True, exist_ok=True)
-              subprocess.run(
-                  ["curl", "-fsSL", "--retry", "3", "--retry-delay", "2", "-o", str(dest), url],
-                  check=True,
-              )
-              if not dest.exists() or dest.stat().st_size == 0:
-                  raise RuntimeError(f"downloaded empty file from {url} -> {dest}")
-
-          def sha256_file(path: pathlib.Path) -> str:
-              h = hashlib.sha256()
-              with path.open("rb") as f:
-                  for chunk in iter(lambda: f.read(1 << 20), b""):
-                      h.update(chunk)
-              return h.hexdigest()
-
-          # 1. Fetch release metadata files.
-          for fname in ("manifest.json", "formal-papers-meta.tar.gz", "SHA256SUMS"):
-              download(f"{BASE_RELEASE}/{fname}", OUT_DIR / fname)
-
-          # 2. Validate manifest.json and formal-papers-meta.tar.gz.
-          manifest = json.loads((OUT_DIR / "manifest.json").read_text(encoding="utf-8"))
-          if not isinstance(manifest, dict) or not manifest.get("remote_segments"):
-              raise RuntimeError("manifest.json missing remote_segments")
-
-          meta_path = OUT_DIR / "formal-papers-meta.tar.gz"
-          with tarfile.open(meta_path, "r:gz") as tf:
-              members = tf.getmembers()
-              if not members:
-                  raise RuntimeError("formal-papers-meta.tar.gz contains no entries")
-          expected_meta_sha = manifest.get("meta_sha256")
-          if expected_meta_sha:
-              got_meta_sha = sha256_file(meta_path)
-              if got_meta_sha != expected_meta_sha:
-                  raise RuntimeError(
-                      f"formal-papers-meta.tar.gz sha256 mismatch: got {got_meta_sha}, want {expected_meta_sha}"
-                  )
-
-          # 3. Download all remote segments in parallel and verify size/sha256.
-          segments = manifest["remote_segments"]
-          def fetch_seg(seg: dict) -> str:
-              seg_path = seg["path"].lstrip("/")
-              seg_url = seg.get("url") or f"./release/segments/{seg_path}"
-              if seg_url.startswith("http://") or seg_url.startswith("https://"):
-                  url = seg_url
-              elif seg_url.startswith("./"):
-                  url = f"{BASE_ORIGIN}/{seg_url[2:]}"
-              elif seg_url.startswith("/"):
-                  url = f"{BASE_ORIGIN}{seg_url}"
-              else:
-                  url = f"{BASE_RELEASE}/segments/{seg_path}"
-              dest = OUT_DIR / "segments" / seg_path
-              download(url, dest)
-              expected_size = seg.get("size")
-              if expected_size is not None and dest.stat().st_size != int(expected_size):
-                  raise RuntimeError(
-                      f"segment {seg_path} size mismatch: got {dest.stat().st_size}, want {expected_size}"
-                  )
-              expected_sha = seg.get("sha256")
-              if expected_sha:
-                  got_sha = sha256_file(dest)
-                  if got_sha != expected_sha:
-                      raise RuntimeError(
-                          f"segment {seg_path} sha256 mismatch: got {got_sha}, want {expected_sha}"
-                      )
-              return seg_path
-
-          with concurrent.futures.ThreadPoolExecutor(max_workers=8) as ex:
-              futs = [ex.submit(fetch_seg, seg) for seg in segments]
-              for fut in concurrent.futures.as_completed(futs):
-                  fut.result()
-
-          print(f"[deploy-web] downloaded and verified {len(segments)} segments from {BASE_RELEASE}", file=sys.stderr)
-          PY
-          du -sh /tmp/site /tmp/site/release /tmp/site/wasm
-
-      - name: Render SKILL.md with live manifest counts
-        run: |
+          python3 scripts/stage_retained.py /tmp/index/release /tmp/site/release --budget 1000000000
+          cp /tmp/index/frontier.json /tmp/site/frontier.json
           python3 scripts/render_skill_md.py \
-            --manifest /tmp/site/release/manifest.json \
+            --manifest /tmp/site/frontier.json \
             --skill web/SKILL.md \
             --out /tmp/site/SKILL.md
 
