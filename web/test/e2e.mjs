@@ -132,7 +132,7 @@ async function main() {
 
   let browser;
   try {
-    browser = await pw.chromium.launch({ headless: true });
+    browser = await pw.chromium.launch({ headless: true, executablePath: process.env.CHROME });
     const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
     const page = await context.newPage();
 
@@ -143,8 +143,7 @@ async function main() {
       if (msg.type() === "error") {
         const text = msg.text();
         // Ignore Chromium's own network-layer log for the intentionally mocked 403 GitHub API route.
-        if (text.includes("status of 403") && text.includes("api.github.com")) return;
-        if (text === "Failed to load resource: the server responded with a status of 403 ()") return;
+        if (text.includes("status of 403") && msg.location().url.startsWith("https://api.github.com/repos/snissn/formal-papers/")) return;
         consoleErrors.push(text);
       }
     });
@@ -169,9 +168,9 @@ async function main() {
       });
     });
 
-    // 1. Initial load: OPFS hydration from .tar.gz
+    // 1. Initial load with a real search instead of the Atlas landing page
     console.log("[e2e] 1. Initial load & OPFS hydration...");
-    await page.goto(url, { waitUntil: "domcontentloaded" });
+    await page.goto(url + "?q=" + encodeURIComponent(opts.query || "algebra"), { waitUntil: "domcontentloaded" });
     await page.waitForSelector('body[data-app-state="ready"]', { timeout: 60000 });
 
     const firstState = await page.evaluate(() => window.__formalPapersState);
@@ -210,7 +209,7 @@ async function main() {
 
     // Close Declaration Proof View via Escape
     await page.keyboard.press("Escape");
-    await page.waitForSelector("#decl-room[hidden]", { timeout: 5000 });
+    await page.waitForSelector("#decl-room[hidden]", { state: "attached", timeout: 5000 });
 
     // 4b. Open OPFS Storage & Live Piece-Map Inspector modal
     console.log("[e2e] 4b. Testing OPFS Storage & Piece-Map Inspector modal...");
@@ -219,7 +218,7 @@ async function main() {
     await page.waitForSelector("#opfs-modal:not([hidden])", { timeout: 5000 });
     assert((await page.locator("#opfs-segments .segment-row").count()) >= 1, "expected at least one segment row in OPFS modal");
     await page.keyboard.press("Escape");
-    await page.waitForSelector("#opfs-modal[hidden]", { timeout: 5000 });
+    await page.waitForSelector("#opfs-modal[hidden]", { state: "attached", timeout: 5000 });
 
     const desktopPng = path.join(opts.out, "desktop-1440.png");
     await page.screenshot({ path: desktopPng, fullPage: false });

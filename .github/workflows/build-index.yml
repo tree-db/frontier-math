@@ -119,6 +119,8 @@ jobs:
         run: |
           mkdir -p /tmp/site
           cp -r web/* /tmp/site/
+          sdk="$(cd tools && go list -m -f '{{.Dir}}' treedb.dev)"
+          cp "$sdk/examples/treedb_browser/opfs.js" "$sdk/examples/remote_snapshot/cache.js" /tmp/site/
           rm -rf /tmp/site/test
           mkdir -p /tmp/site/wasm /tmp/site/release
           cp /tmp/dist/wasm/treedb.wasm /tmp/site/wasm/

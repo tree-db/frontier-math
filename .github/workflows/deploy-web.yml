@@ -34,6 +34,8 @@ jobs:
         working-directory: tools
         run: |
           mkdir -p /tmp/site/wasm
+          sdk="$(go list -m -f '{{.Dir}}' treedb.dev)"
+          cp "$sdk/examples/treedb_browser/opfs.js" "$sdk/examples/remote_snapshot/cache.js" /tmp/site/
           GOOS=js GOARCH=wasm go vet ./treedb-wasm
           GOOS=js GOARCH=wasm go build -trimpath -ldflags="-s -w" -o /tmp/site/wasm/treedb.wasm ./treedb-wasm
           GOROOT_DIR="$(go env GOROOT)"
