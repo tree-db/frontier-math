@@ -133,7 +133,7 @@ end SpectralGap
 		t.Fatalf("BuildIndex: %v", err)
 	}
 
-	packed, err := searchdb.PackDir(dbDir, outDir, manifest, searchdb.DefaultMaxPackMB)
+	packed, err := searchdb.PrepareAndPack(context.Background(), dbDir, outDir, manifest, searchdb.DefaultMaxPackMB)
 	if err != nil {
 		t.Fatalf("PackDir: %v", err)
 	}
@@ -513,7 +513,7 @@ func addSemanticFixture(t *testing.T, fx testFixture) {
 	if err := os.WriteFile(docsFile, docs, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := searchdb.IngestPotionVectors(fx.dbDir, vocabFile, docsFile, "fixture-32d"); err != nil {
+	if err := runEmbedImport([]string{"--work-dir", fx.dbDir, "--vocab-bin", vocabFile, "--docs-bin", docsFile, "--model", "fixture-32d", "--out", fx.outDir}, &bytes.Buffer{}, &bytes.Buffer{}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -521,12 +521,6 @@ func addSemanticFixture(t *testing.T, fx testFixture) {
 func TestCLI_RemoteAndMCPSubcommand(t *testing.T) {
 	fx := setupTestIndex(t)
 	addSemanticFixture(t, fx)
-	if _, err := searchdb.PackDir(fx.dbDir, fx.outDir, fx.manifest, searchdb.DefaultMaxPackMB); err != nil {
-		t.Fatal(err)
-	}
-	if err := searchdb.ExportRemoteSnapshot(context.Background(), fx.dbDir, fx.outDir); err != nil {
-		t.Fatal(err)
-	}
 	t.Run("legacy", func(t *testing.T) {
 		testCLIRemoteAndMCPSubcommand(t, fx, fx.outDir)
 	})
@@ -793,5 +787,53 @@ func TestSkillMD_StaticContract(t *testing.T) {
 	}
 	if checkedCmds < 5 {
 		t.Fatalf("expected SKILL.md to document at least 5 treedb-index CLI commands, found %d", checkedCmds)
+	}
+}
+
+func TestPreparationFailsBeforeEitherPack(t *testing.T) {
+	fx := setupTestIndex(t)
+	d, err := searchdb.OpenForBuild(fx.dbDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	out := filepath.Join(t.TempDir(), "unpublished")
+	if _, err := searchdb.PrepareAndPack(context.Background(), fx.dbDir, out, fx.manifest, searchdb.DefaultMaxPackMB); err == nil {
+		t.Fatal("prepared active writer")
+	}
+	if _, err := os.Stat(out); !os.IsNotExist(err) {
+		t.Fatalf("created output on failure: %v", err)
+	}
+}
+
+func TestDirectBuildPreparesOnlyForPublication(t *testing.T) {
+	repo := t.TempDir()
+	dir := filepath.Join(repo, "PaperLib", "Algebra")
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "Example.lean"), []byte("theorem algebra_example : True := trivial\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, workOnly := range []bool{true, false} {
+		out := filepath.Join(t.TempDir(), "out")
+		args := []string{"--repo", repo, "--work-dir", t.TempDir(), "--out", out}
+		if workOnly {
+			args = append(args, "--no-pack")
+		}
+		if err := runBuild(args, &bytes.Buffer{}, &bytes.Buffer{}); err != nil {
+			t.Fatal(err)
+		}
+		if workOnly {
+			if _, err := os.Stat(out); !os.IsNotExist(err) {
+				t.Fatalf("work-only build created output: %v", err)
+			}
+			continue
+		}
+		for _, f := range []string{searchdb.DefaultPackFileName, filepath.Join(searchdb.RemoteSnapshotDir, "manifest.json")} {
+			if _, err := os.Stat(filepath.Join(out, f)); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -34,12 +35,17 @@ type SemanticDoc struct {
 //
 //	[4B magic "PDOC"][4B dims u32le][4B count u32le]
 //	repeated count times: [4B docID u32le][dims bytes int8]
-func IngestPotionVectors(workDir, vocabBinPath, docsBinPath, modelName string) (*VectorMeta, error) {
+func IngestPotionVectors(workDir, vocabBinPath, docsBinPath, modelName string) (out *VectorMeta, retErr error) {
 	db, err := OpenForBuild(workDir)
 	if err != nil {
 		return nil, fmt.Errorf("open treedb for vector ingest: %w", err)
 	}
-	defer func() { _ = db.Close() }()
+	defer func() {
+		if err := db.Close(); err != nil {
+			out = nil
+			retErr = errors.Join(retErr, fmt.Errorf("close vector store: %w", err))
+		}
+	}()
 
 	batch := db.NewBatch()
 	inBatch := 0
