@@ -248,7 +248,7 @@ func TestOpenEngine_SubpathRangeStreamingAndCaching(t *testing.T) {
 
 	// Reopen a brand new Engine against the same CacheDir:
 	// - manifest.json is fetched once
-	// - metadata is verified and staged again
+	// - the verified metadata cache supplies the new staging directory
 	// - previously cached segment blocks are served from disk with 0 HTTP requests.
 	eng2, err := OpenEngine(context.Background(), OpenOptions{
 		ManifestURL: manifestURL,
@@ -274,8 +274,8 @@ func TestOpenEngine_SubpathRangeStreamingAndCaching(t *testing.T) {
 	if manifestHits != 2 {
 		t.Fatalf("expected 2 total manifest hits after reopen, got %d", manifestHits)
 	}
-	if metaHits != 2 {
-		t.Fatalf("expected fresh metadata verification on reopen, got %d fetches", metaHits)
+	if metaHits != 1 {
+		t.Fatalf("expected metadata cache reuse on reopen, got %d fetches", metaHits)
 	}
 	if segHits != segHitsAfterFirstRun {
 		t.Fatalf("expected 0 HTTP segment requests on disk-cached reopen, got %d new", segHits-segHitsAfterFirstRun)
