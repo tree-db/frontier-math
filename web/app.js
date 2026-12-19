@@ -899,6 +899,7 @@
       state.allKinds = Array.isArray(statsRes?.kinds) ? statsRes.kinds : [];
       state.total = mergedManifest.total_decls || 0;
       state.ready = true;
+      syncDebugState();
       dom.body.dataset.appState = "ready";
 
       const bootMs = performance.now() - t0;
