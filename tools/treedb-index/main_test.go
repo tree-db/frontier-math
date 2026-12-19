@@ -161,12 +161,12 @@ func TestOpenEngine_Errors(t *testing.T) {
 	}
 
 	// Both --db and --remote.
-	if _, _, err := openEngine(ctx, fx.dbDir, "", "https://math.treedb.dev/release/manifest.json", ""); err == nil {
+	if _, _, err := openEngine(ctx, fx.dbDir, "", "https://math.treedb.dev/release/v1/manifest.json", ""); err == nil {
 		t.Fatal("expected error when both --db and --remote are given")
 	}
 
 	// Both --pack and --remote.
-	if _, _, err := openEngine(ctx, "", fx.packPath, "https://math.treedb.dev/release/manifest.json", ""); err == nil {
+	if _, _, err := openEngine(ctx, "", fx.packPath, "https://math.treedb.dev/release/v1/manifest.json", ""); err == nil {
 		t.Fatal("expected error when both --pack and --remote are given")
 	}
 
@@ -721,8 +721,8 @@ func TestSkillMD_StaticContract(t *testing.T) {
 	}
 
 	// 5. Streaming MCP & --remote documentation contract.
-	if !strings.Contains(content, "treedb-index mcp --remote https://math.treedb.dev/release/manifest.json") {
-		t.Fatalf("SKILL.md must document 'treedb-index mcp --remote https://math.treedb.dev/release/manifest.json'")
+	if !strings.Contains(content, "treedb-index mcp --remote https://math.treedb.dev/release/v1/manifest.json") {
+		t.Fatalf("SKILL.md must document 'treedb-index mcp --remote https://math.treedb.dev/release/v1/manifest.json'")
 	}
 	if !strings.Contains(content, `"mcpServers"`) || !strings.Contains(content, `"frontier-math-treedb"`) {
 		t.Fatalf("SKILL.md must include mcp_config.json snippet for frontier-math-treedb")

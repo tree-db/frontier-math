@@ -50,6 +50,18 @@ function startStaticServer(rootDir, port) {
   return new Promise((resolve, reject) => {
     const server = http.createServer((req, res) => {
       const reqUrl = new URL(req.url || "/", "http://127.0.0.1");
+      if (reqUrl.pathname.startsWith("/release/") && process.env.TEST_R2_PORT) {
+        const upstream = http.request({
+          hostname: "127.0.0.1", port: Number(process.env.TEST_R2_PORT),
+          path: reqUrl.pathname + reqUrl.search, method: req.method, headers: req.headers
+        }, response => {
+          res.writeHead(response.statusCode, response.headers);
+          response.pipe(res);
+        });
+        upstream.on("error", () => { res.writeHead(502); res.end(); });
+        upstream.end();
+        return;
+      }
       let rel = decodeURIComponent(reqUrl.pathname);
       if (rel === "/") rel = "/index.html";
       const filePath = path.resolve(rootDir, "." + rel);

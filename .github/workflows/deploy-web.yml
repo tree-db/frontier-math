@@ -71,7 +71,8 @@ jobs:
       - name: Verify the preview and stamp domain metadata
         if: inputs.index_run != ''
         run: |
-          python3 scripts/stage_retained.py /tmp/index/release /tmp/site/release --budget 1000000000
+          mkdir -p /tmp/site/release
+          python3 scripts/stage_retained.py /tmp/index/release/v1 /tmp/site/release/v1 --budget 1000000000
           cp /tmp/index/frontier.json /tmp/site/frontier.json
           python3 scripts/render_skill_md.py \
             --manifest /tmp/site/frontier.json \

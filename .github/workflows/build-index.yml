@@ -129,7 +129,8 @@ jobs:
           cp /tmp/dist/wasm/treedb.wasm /tmp/site/wasm/
           cp /tmp/dist/wasm/wasm_exec.js /tmp/site/wasm/
           # Candidate only. Promotion must also retain earlier exports and legacy URLs.
-          python3 scripts/stage_retained.py /tmp/dist/data/snapshot /tmp/site/release --budget 1000000000
+          mkdir -p /tmp/site/release
+          python3 scripts/stage_retained.py /tmp/dist/data/snapshot /tmp/site/release/v1 --budget 1000000000
           cp /tmp/dist/data/manifest.json /tmp/site/frontier.json
           python3 scripts/render_skill_md.py \
             --manifest /tmp/site/frontier.json \

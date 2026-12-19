@@ -3,7 +3,7 @@
 
 (() => {
   const STORE_NAME = "formal-papers-snapshots-v2";
-  const MANIFEST_URL = "./release/manifest.json";
+  const MANIFEST_URL = "./release/v1/manifest.json";
   const GITHUB_REPO_URL = "https://github.com/snissn/frontier-math";
   const GITHUB_RELEASE_TAG_URL = `${GITHUB_REPO_URL}/releases/tag/treedb-index-latest`;
   const GITHUB_RELEASE_API = "https://api.github.com/repos/snissn/formal-papers/releases/tags/treedb-index-latest";

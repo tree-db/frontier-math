@@ -6,14 +6,15 @@ go.sum, and run with GOWORK=off. Build the CLI, the worker and the edge
 adapter from the same module. Run cloudflare/stage.sh before bundling.
 Do not hand-edit the generated remote_http.mjs.
 
-Build-index stages the site and an offline CLI pack. Its release directory
+Build-index stages the site and an offline CLI pack. Its release/v1 directory
 contains a canonical TreeDB export. frontier.json carries domain statistics
 for scripts/render_skill_md.py. Deploy-web builds only app assets unless
 given a specific trusted index workflow run ID. It then checks the archived
 export and renders the skill using the accompanying domain manifest.
 Neither workflow writes a rolling release or changes Pages. The browser
-uses the release manifest directly. The previous experimental ?pack= URL
-override is retired. Use the CLI --pack option for an offline archive.
+and native clients use /release/v1/manifest.json. Legacy clients keep
+/release/manifest.json. The previous experimental ?pack= URL override is
+retired. Use the CLI --pack option for an offline archive.
 
 ## Rehearsal
 
@@ -35,22 +36,68 @@ install Playwright, build the TreeDB remote_snapshot example as SITE and
 export a second fixture with the same 4096-byte key value and a second key
 before closing the writer. Run `node scripts/test_retained.mjs "$SITE" "$B"`.
 
-## Compatibility and promotion hold
+## R2 staging
 
-Preserve the original manifest, metadata gzip, checksum file and all legacy
-segments. For a custom-host alias rehearsal, run
-`python3 scripts/legacy_routes.py LEGACY forward/release > routes.tmp`.
-Only after success, copy that file to cloudflare/legacy.mjs in a disposable
-Worker bundle and repeat the edge tests. Verify the same aliases against
-rollback. Each route is pinned to the legacy bytes. Never regenerate aliases
-from the new active manifest. This covers the custom hostname only. Check
-direct Pages URL retention separately. Test with old app assets before any
-cutover, including a reload, a cached 404 and a manifest refresh.
+The dedicated bucket is private at Cloudflare. Treat every stored key as
+public data because the Worker serves the entire mount. The staging config
+has no public routes, workers.dev address or preview URLs. Production
+wrangler.jsonc remains unchanged. Use the qualified SDK containing TreeDB
+PR #548. Never deploy a Worker built against a synthetic module.
 
-Promotion stays disabled until a real pair fits, all public URLs and hashes
-verify, and atomic artifact replacement and rollback are proven on the
-target origin. Only a future serialized build-index promotion job may
-change the live pointer. Preserve the previous artifact and deployment ID.
-If reads diverge, restore the verified rollback artifact with both sets
-of objects and the corresponding app. Recheck both old and new readers
-before considering removal of any object.
+Keep the previous Pages release directory intact, including its manifest,
+metadata, checksums and segments, for direct URLs and old clients. Only
+the new /release/v1/ mount maps to the R2 root. For the verified legacy
+revision, requests with matching v parameters use the same content-addressed
+objects. Other revisions and unversioned legacy requests still use Pages.
+Seed the original export before switching to an updated one. Check aliases
+against a retained copy of the original export, never a new active build.
+
+Install test dependencies in an isolated checkout. A must contain the
+original 29 verified segments. B must have a different snapshot ID. DIST
+contains the staged browser app with the same SDK version. The browser
+test proxies release requests through the local Worker. Omit DIST for
+just the binding and rollback tests.
+
+```sh
+python3 -m venv .venv
+. .venv/bin/activate
+pip install boto3==1.45.5 'moto[s3]==5.2.7'
+python3 -B scripts/test_stage_r2.py
+python3 -B scripts/legacy_routes.py LEGACY A > expected.mjs
+cmp expected.mjs cloudflare/legacy.mjs
+npm install --no-save --no-package-lock miniflare@4.20260730.0 esbuild@0.28.2 playwright@1.66.1
+npx playwright install chromium
+cloudflare/stage.sh
+node cloudflare/r2.test.mjs A B "$DIST"
+npx wrangler@4.176.0 deploy --dry-run --config cloudflare/wrangler.staging.jsonc
+```
+
+### Hosted rehearsal
+
+Requires R2 enabled and a dedicated Standard bucket named
+frontier-math-snapshots-staging. Leave public access disabled. Use a
+bucket-scoped object read/write credential in R2_ACCESS_KEY_ID and
+R2_SECRET_ACCESS_KEY, with R2_ACCOUNT_ID. Keep credentials outside the repo.
+Use a single publisher. Reserve space for other account usage before
+setting BUDGET in bytes. The script counts existing bucket objects and
+caps this staging bucket plan at 8 GB. This cannot enforce a billing cap
+on account-wide storage, operations or concurrent writes.
+
+```sh
+python3 -B scripts/stage_r2.py A --expected empty --budget "$BUDGET"
+python3 -B scripts/stage_r2.py A --expected empty --budget "$BUDGET" --apply
+python3 -B scripts/stage_r2.py B --expected "$ID_A" --budget "$BUDGET" --apply
+python3 -B scripts/stage_r2.py A --expected "$ID_B" --budget "$BUDGET" --apply
+```
+
+The default is a read-only plan. Apply verifies local files, creates
+missing objects conditionally, streams them back for SHA-256 checks, then
+uses the prior ETag to replace the pointer. No object is deleted. After
+an interruption inspect the current pointer before retrying. Unreferenced
+uploads count toward the next budget.
+
+Keep live publication disabled until the qualified release, two distinct
+index builds, a hosted mid-read switch, rollback and legacy URL checks
+pass. Verify the app, CLI and MCP against the same generation. Preserve
+the previous app and deployment ID. A future serialized promotion must
+verify the selected artifact and old paths before moving the live pointer.
