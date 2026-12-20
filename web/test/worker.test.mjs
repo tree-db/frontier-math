@@ -33,3 +33,83 @@ for (const op of ["evictSegment", "evictColdest", "clearValueLogCache"]) {
     assert.equal(value.segments[0].bitmap[0], 0);
   });
 }
+
+test("mount contention retries are bounded and the next hydrate can recover", async () => {
+  let attempts = 0;
+  const context = vm.createContext({
+    self: {},
+    importScripts() {},
+    setTimeout: (resolve) => resolve(),
+    installRemoteCache() {
+      attempts++;
+      if (attempts <= 11) throw Object.assign(new Error("locked"), { code: "EBUSY" });
+      return {};
+    },
+    Go: class { run() { context.self.treedbReady(); return new Promise(() => {}); } },
+    fetch() {},
+    WebAssembly: { instantiateStreaming: async () => ({ instance: {} }) },
+  });
+  context.self.treedbRequest = (req, reply) => {
+    reply(null, req.op === "cacheStatus" ? { inventory: [], stats: {} } : { snapshot: "A" });
+    return true;
+  };
+  vm.runInContext(worker, context);
+  const hydrate = () => vm.runInContext('handle({ op: "hydrate" })', context);
+  await assert.rejects(hydrate(), /locked/);
+  assert.equal(attempts, 10);
+  assert.equal((await hydrate()).snapshot, "A");
+  assert.equal(attempts, 12);
+});
+
+test("range events use inventory alignment and are delivered only once", async () => {
+  const messages = [];
+  const context = vm.createContext({
+    importScripts() {},
+    postMessage: (msg) => messages.push(msg),
+    self: {
+      treedbRequest(req, reply) {
+        reply(null, {
+          inventory: [{ Path: "data/a.log", Size: 24, BlockSize: 8, Cached: [1, 2] }],
+          stats: {},
+        });
+        return true;
+      },
+    },
+  });
+  vm.runInContext(worker + "\nmount = {};", context);
+  context.self.snapshotRange("a.log", 8, 16, 3);
+  const result = await vm.runInContext("status()", context);
+  assert.deepEqual(Array.from(result.segments[0].recentBlocks), [1, 2]);
+  await vm.runInContext("status()", context);
+  assert.equal(messages.length, 1);
+  assert.equal(messages[0].type, "range_event");
+  assert.equal(messages[0].block, 1);
+  assert.equal(messages[0].bytes, 16);
+});
+
+test("warm reads report hits and inventory errors preserve successful reads", async () => {
+  const messages = [];
+  const calls = [];
+  const context = vm.createContext({
+    importScripts() {},
+    postMessage: (msg) => messages.push(msg),
+    self: {
+      treedbRequest(req, reply) {
+        calls.push(req.op);
+        if (req.op === "cacheStatus") reply({ error: "I/O error" });
+        else reply(null, { total: 3, rangeTelemetry: { hits: 2, misses: req.misses } });
+        return true;
+      },
+    },
+  });
+  vm.runInContext(worker + "\nready = Promise.resolve();", context);
+  for (const misses of [0, 1]) {
+    const result = await context.handle({ op: "search", misses });
+    assert.equal(result.total, 3);
+  }
+  assert.deepEqual(calls, ["search", "search", "cacheStatus"]);
+  assert.equal(messages.length, 1);
+  assert.equal(messages[0].type, "cache_hits");
+  assert.equal(messages[0].hits, 2);
+  await assert.rejects(context.handle({ op: "cacheStatus" }), /I\/O error/);
+});

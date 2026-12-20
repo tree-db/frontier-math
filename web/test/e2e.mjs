@@ -200,6 +200,31 @@ async function main() {
     const afterSearch = await page.evaluate(() => window.__formalPapersState);
     assert(afterSearch.hitsCount > 0, `expected hits for "${searchTerm}", got 0`);
 
+    await page.waitForFunction(() => !window.__formalPapersState.hydrating);
+    // A failed foreground refresh must leave the previous search usable.
+    const manifest = "**/release/v1/manifest.json*";
+    const broken = route => route.fulfill({ status: 200, contentType: "application/json", body: "{}" });
+    await context.route(manifest, broken);
+    const refresh = page.waitForResponse(response => response.url().includes("/release/v1/manifest.json"));
+    await page.evaluate(() => {
+      const now = Date.now;
+      try {
+        Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+        Date.now = () => now() - 181000;
+        document.dispatchEvent(new Event("visibilitychange"));
+      } finally {
+        delete document.visibilityState;
+        Date.now = now;
+      }
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    await refresh;
+    await page.waitForFunction(() => !window.__formalPapersState.hydrating);
+    await context.unroute(manifest, broken);
+    assert(await page.locator("#search-input").isEnabled(), "refresh disabled search");
+    assert(await page.locator(".result-card").count() > 0, "refresh erased the current results");
+    assert(await page.locator("#error-banner").isHidden(), "background failure blocked the current view");
+
     // 3. Facet click
     console.log("[e2e] 3. Testing facet filter...");
     const firstKindBtn = page.locator("#kind-facets .facet-chip").first();
@@ -228,6 +253,7 @@ async function main() {
     assert(await page.locator("#opfs-modal[hidden]").count() === 1, "OPFS modal should be hidden by default");
     await page.locator("#opfs-inspector-btn").click();
     await page.waitForSelector("#opfs-modal:not([hidden])", { timeout: 5000 });
+    await page.waitForSelector("#opfs-io-tbody .io-pill--miss", { state: "attached", timeout: 5000 });
     assert((await page.locator("#opfs-segments .segment-row").count()) >= 1, "expected at least one segment row in OPFS modal");
     await page.keyboard.press("Escape");
     await page.waitForSelector("#opfs-modal[hidden]", { state: "attached", timeout: 5000 });
@@ -245,6 +271,15 @@ async function main() {
     const reloadState = await page.evaluate(() => window.__formalPapersState);
     assert(reloadState && reloadState.cached === true, `expected reload cached=true, got ${reloadState?.cached}`);
     console.log(`[e2e] Reload cache hit confirmed (cached=true, reloadMs=${reloadMs}ms)`);
+
+    await page.waitForFunction(() => !window.__formalPapersState.hydrating);
+    await page.locator("#opfs-inspector-btn").click();
+    await page.locator("#opfs-wipe-all-btn").click();
+    await page.waitForFunction(() => {
+      const s = window.__formalPapersState;
+      return s.ready && !s.hydrating && !s.cached && s.hitsCount > 0;
+    });
+    console.log("[e2e] Wipe forced a cold re-open");
 
     // 6. Mobile viewport (390x844) + zero horizontal overflow
     console.log("[e2e] 6. Verifying mobile viewport (390x844)...");

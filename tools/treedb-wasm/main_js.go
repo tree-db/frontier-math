@@ -8,12 +8,31 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net/http"
+	"os"
+	"path"
 	"syscall/js"
+	"time"
 
 	"github.com/snissn/frontier-math/tools/internal/searchdb"
 	"treedb.dev/readonly"
 	"treedb.dev/readonly/remote"
 )
+
+// Report the time to HTTP 206 headers without consuming the SDK's streaming body.
+type observedFetch struct{ remote.FetchTransport }
+
+func (t observedFetch) RoundTrip(req *http.Request) (*http.Response, error) {
+	start := time.Now()
+	resp, err := t.FetchTransport.RoundTrip(req)
+	if err == nil && resp.StatusCode == http.StatusPartialContent {
+		var first, last int64
+		if n, _ := fmt.Sscanf(resp.Header.Get("Content-Range"), "bytes %d-%d/", &first, &last); n == 2 && first >= 0 && last >= first {
+			js.Global().Call("snapshotRange", path.Base(req.URL.Path), first, last-first+1, time.Since(start).Seconds()*1000)
+		}
+	}
+	return resp, err
+}
 
 type request struct {
 	args  js.Value
@@ -146,7 +165,7 @@ func (a *atlas) run(req js.Value) (js.Value, error) {
 		if a.session == nil {
 			s, err := remote.OpenSession(ctx, remote.Options{
 				ManifestURL: req.Get("manifestUrl").String(), CacheDir: "/cache",
-				Transport: remote.FetchTransport{OnBytes: func(n int) { js.Global().Call("snapshotProgress", n) }},
+				Transport: observedFetch{remote.FetchTransport{OnBytes: func(n int) { js.Global().Call("snapshotProgress", n) }}},
 			})
 			if err != nil {
 				return null, err
@@ -164,6 +183,18 @@ func (a *atlas) run(req js.Value) (js.Value, error) {
 		}
 		defer pin.Release()
 		return jsJSON(map[string]any{"manifest": a.engine.Manifest(), "cached": pin.Handle.MetadataCached, "mode": "lazy-range", "metadata": pin.Handle.MetadataBytes, "snapshot": pin.SnapshotID})
+	}
+	if op == "wipeCache" {
+		// The worker owns this mount exclusively. Drop every generation, even
+		// when the first OpenSession failed before assigning a session.
+		if a.session != nil {
+			err := a.session.Close()
+			*a = atlas{}
+			if err != nil {
+				return null, err
+			}
+		}
+		return null, os.RemoveAll("/cache")
 	}
 	if a.session == nil {
 		return null, errors.New("TreeDB is not open")

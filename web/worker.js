@@ -20,8 +20,22 @@ self.snapshotProgress = (n) => {
 self.snapshotChanged = (manifest) =>
   postMessage({ type: "index_rehydrated", manifest });
 
+const ranges = [];
+self.snapshotRange = (name, offset, bytes, ms) => {
+  ranges.push({ name, offset, bytes, ms, ts: Date.now(), sent: false });
+  if (ranges.length > 256) ranges.shift();
+};
+
 async function start(store) {
-  mount = await installRemoteCache(store, 64 << 20);
+  for (let attempt = 0; ; attempt++) {
+    try {
+      mount = await installRemoteCache(store, 64 << 20);
+      break;
+    } catch (err) {
+      if (err.code !== "EBUSY" || attempt >= 9) throw err;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+  }
   importScripts("wasm/wasm_exec.js");
   const go = new Go();
   const { instance } = await WebAssembly.instantiateStreaming(
@@ -57,6 +71,20 @@ async function status() {
         bitmap[i >> 3] |= 1 << (i & 7);
         cachedBytes += Math.min(width, size - i * width);
       }
+      const name = path.split("/").pop();
+      const recentBlocks = new Set();
+      for (const event of ranges) {
+        if (event.name !== name) continue;
+        const block = Math.floor(event.offset / width);
+        if (!event.sent) {
+          postMessage({ ...event, type: "range_event", seg: path, block, hit: false });
+          event.sent = true;
+        }
+        if (Date.now() - event.ts < 3000) {
+          const end = Math.min(blocks, Math.ceil((event.offset + event.bytes) / width));
+          for (let i = block; i < end; i++) recentBlocks.add(i);
+        }
+      }
       return {
         path,
         size,
@@ -64,7 +92,7 @@ async function status() {
         bitmap: Array.from(bitmap),
         cachedBytes,
         cachedBlocks: Cached.length,
-        recentBlocks: [],
+        recentBlocks: Cached.filter((i) => recentBlocks.has(i)),
       };
     },
   );
@@ -82,15 +110,29 @@ async function status() {
   };
 }
 
+async function optionalStatus() {
+  try {
+    return await status();
+  } catch {
+    // Advisory inventory must not turn a successful read into a failed RPC.
+    return null;
+  }
+}
+
 async function handle(req) {
   if (req.op === "hydrate") {
-    ready ??= start(req.store);
+    ready ??= start(req.store).catch((error) => {
+      // Only failed mounts are retryable in this worker. wasm_exec installs
+      // global state that requires a fresh worker once mounted.
+      if (!mount) ready = undefined;
+      throw error;
+    });
     await ready;
-    loading = true;
+    loading = !req.background;
     loaded = 0;
     try {
       const info = await call(req);
-      return { ...info, cacheStatus: await status() };
+      return { ...info, cacheStatus: await optionalStatus() };
     } finally {
       loading = false;
     }
@@ -101,8 +143,13 @@ async function handle(req) {
   const result = await call(req);
   if (["evictSegment", "evictColdest", "clearValueLogCache"].includes(req.op))
     return status();
-  if (result?.rangeTelemetry?.misses)
-    postMessage({ type: "cache_status", status: await status() });
+  if (req.op === "wipeCache") ranges.length = 0;
+  if (result?.rangeTelemetry?.misses || ranges.some((event) => !event.sent)) {
+    const inventory = await optionalStatus();
+    if (inventory) postMessage({ type: "cache_status", status: inventory });
+  } else if (result?.rangeTelemetry?.hits) {
+    postMessage({ type: "cache_hits", hits: result.rangeTelemetry.hits });
+  }
   return result;
 }
 

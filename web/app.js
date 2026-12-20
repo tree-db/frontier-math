@@ -296,6 +296,7 @@
   function syncDebugState() {
     window.__formalPapersState = {
       ready: state.ready,
+      hydrating: state.hydrating,
       cached: state.cached,
       cacheMode: state.cacheMode,
       cacheStatus: state.cacheStatus,
@@ -332,6 +333,14 @@
       }
       if (msg.type === "range_event") {
         handleRangeEvent(msg);
+        return;
+      }
+      if (msg.type === "cache_hits") {
+        if (state.cacheStatus) {
+          state.cacheStatus.hits += msg.hits;
+          if (state.opfsOpen) renderOpfsKpis();
+          syncDebugState();
+        }
         return;
       }
       if (msg.type === "cache_status") {
@@ -856,26 +865,29 @@
 
   // --- Hydration Lifecycle ---
 
-  async function hydrateAndBoot({ force = false } = {}) {
+  async function hydrateAndBoot({ force = false, background = false } = {}) {
     if (state.hydrating) return;
     state.hydrating = true;
-    state.ready = false;
-    dom.body.dataset.appState = "hydrating";
-    dom.resyncBtn.disabled = true;
-    dom.searchInput.disabled = true;
-    hideError();
-    dom.hydrationPanel.hidden = false;
-    dom.statTray.hidden = true;
-    dom.atlasView.hidden = true;
-    dom.areaRoom.hidden = true;
-    dom.feedView.hidden = true;
-    dom.resultsList.textContent = "";
-    dom.resultsCount.textContent = "";
-    dom.resultsTiming.textContent = "";
-    dom.hydrationLabel.textContent = force ? "Re-syncing latest index pack\u2026" : "Checking local OPFS cache\u2026";
-    dom.hydrationBar.style.width = "10%";
-    dom.hydrationMeta.textContent = "";
-    setStatus("Syncing\u2026", "syncing");
+    syncDebugState();
+    if (!background) {
+      state.ready = false;
+      dom.body.dataset.appState = "hydrating";
+      dom.resyncBtn.disabled = true;
+      dom.searchInput.disabled = true;
+      hideError();
+      dom.hydrationPanel.hidden = false;
+      dom.statTray.hidden = true;
+      dom.atlasView.hidden = true;
+      dom.areaRoom.hidden = true;
+      dom.feedView.hidden = true;
+      dom.resultsList.textContent = "";
+      dom.resultsCount.textContent = "";
+      dom.resultsTiming.textContent = "";
+      dom.hydrationLabel.textContent = force ? "Re-syncing latest index pack\u2026" : "Checking local OPFS cache\u2026";
+      dom.hydrationBar.style.width = "10%";
+      dom.hydrationMeta.textContent = "";
+      setStatus("Syncing\u2026", "syncing");
+    }
 
     const t0 = performance.now();
     try {
@@ -883,8 +895,9 @@
         op: "hydrate",
         store: STORE_NAME,
         manifestUrl: new URL(MANIFEST_URL, window.location.href).href,
-        force
+        force, background
       });
+      if (background && hydrateRes.snapshot === state.manifest?.snapshot_id) return;
 
       const statsRes = await rpc({ op: "stats" });
       const mergedManifest = Object.assign({}, { snapshot_id: hydrateRes.snapshot }, hydrateRes?.manifest || {}, statsRes?.manifest || {});
@@ -939,10 +952,13 @@
       // Non-blocking best-effort enrichment
       enrichFromGitHubReleaseBestEffort();
     } catch (err) {
+      // Session.Refresh keeps the current snapshot usable on a network error.
+      if (background) return;
       dom.resyncBtn.disabled = false;
       showError(err?.code || "WORKER_ERROR", err?.message || String(err));
     } finally {
       state.hydrating = false;
+      syncDebugState();
     }
   }
 
@@ -3936,12 +3952,15 @@
   dom.opfsWipeAllBtn.addEventListener("click", async () => {
     closeOpfsInspector();
     closeDeclRoom();
+    try {
+      await rpc({ op: "wipeCache" });
+    } catch (err) {
+      showError(err.code || "WORKER_ERROR", err.message);
+      return;
+    }
     state.rangeEvents = [];
     state.cacheStatus = null;
     updateOpfsTriggerMeter();
-    try {
-      await rpc({ op: "clearCache", store: STORE_NAME }).catch(() => {});
-    } catch (_) {}
     await hydrateAndBoot({ force: true });
   });
 
@@ -3959,7 +3978,7 @@
 
   dom.errorClearBtn.addEventListener("click", async () => {
     try {
-      await rpc({ op: "clearCache", store: STORE_NAME });
+      await rpc({ op: "wipeCache" });
     } catch (_) {
       resetWorker();
     }
@@ -4813,7 +4832,7 @@
     if (!state.ready || state.hydrating) return;
     if (!lastHiddenAt || Date.now() - lastHiddenAt < 180000) return;
     lastHiddenAt = 0;
-    hydrateAndBoot({ force: false });
+    hydrateAndBoot({ background: true });
   });
 
   // Release OPFS Web Lock & sync handles immediately when navigating or refreshing.
