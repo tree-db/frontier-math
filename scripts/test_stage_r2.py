@@ -8,6 +8,7 @@ import boto3
 from botocore.exceptions import ClientError
 from moto import mock_aws
 
+from stage_retained import stage
 from stage_r2 import BUCKET, POINTER, publish
 
 
@@ -27,6 +28,24 @@ def fixture(root, sid):
                        (f"snapshots/{sid}/manifest.json", manifest)]:
         (root / path).parent.mkdir(exist_ok=True, parents=True)
         (root / path).write_bytes(body)
+
+
+class Retained(unittest.TestCase):
+    def test_fresh_rehearsal(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            a, b = root / "A", root / "B"
+            fixture(a, "A")
+            fixture(b, "B")
+            for name, active, old in [("forward", b, a), ("rollback", a, b)]:
+                out = root / name / "release"
+                stage(active, [old], out, 8000)
+                self.assertEqual((out / POINTER).read_bytes(), (active / POINTER).read_bytes())
+                for source in (a, b):
+                    path = Path("snapshots") / source.name / POINTER
+                    self.assertEqual((out / path).read_bytes(), (source / POINTER).read_bytes())
+                with self.assertRaisesRegex(ValueError, "destination must be new"):
+                    stage(old, [active], out, 8000)
 
 
 @mock_aws

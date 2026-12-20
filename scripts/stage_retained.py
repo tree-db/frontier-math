@@ -61,6 +61,7 @@ def stage(active, retained, out, budget):
             entries[key] = src, sha
     if total > budget:
         raise ValueError(f"need {total} bytes, available {budget}")
+    out.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=out.parent) as temp:
         dest = Path(temp) / "release"
         for key, (src, sha) in entries.items():
