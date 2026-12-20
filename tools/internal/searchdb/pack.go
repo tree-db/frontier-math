@@ -5,6 +5,7 @@ package searchdb
 import (
 	"archive/tar"
 	"compress/gzip"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -16,10 +17,14 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"treedb.dev"
+	"treedb.dev/objstore"
 )
 
 const (
 	DefaultPackFileName = "formal-papers-treedb.tar.gz"
+	RemoteSnapshotDir   = "snapshot"
 	DefaultMaxPackMB    = 750
 	MaxIndexDBBytes     = 128 << 20 // 128 MiB ceiling for browser Wasm heap
 	maxUnpackedTotal    = 2 << 30   // 2 GiB unpacked ceiling for multi-lab index verify
@@ -29,6 +34,7 @@ type packEntry struct {
 	absPath string
 	relPath string
 	size    int64
+	sha     string
 }
 
 func remoteSegmentRelPath(relSlash string) (string, bool) {
@@ -76,14 +82,24 @@ func writeTarGz(destPath string, entries []packEntry) (int64, string, error) {
 			_ = f.Close()
 			return 0, "", fmt.Errorf("open %s: %w", e.relPath, err)
 		}
-		if _, err := io.Copy(tw, src); err != nil {
-			_ = src.Close()
+		var dst io.Writer = tw
+		h := sha256.New()
+		if e.sha != "" {
+			dst = io.MultiWriter(tw, h)
+		}
+		_, copyErr := io.Copy(dst, src)
+		if err := errors.Join(copyErr, src.Close()); err != nil {
 			_ = tw.Close()
 			_ = gz.Close()
 			_ = f.Close()
 			return 0, "", fmt.Errorf("copy %s: %w", e.relPath, err)
 		}
-		_ = src.Close()
+		if e.sha != "" && hex.EncodeToString(h.Sum(nil)) != e.sha {
+			_ = tw.Close()
+			_ = gz.Close()
+			_ = f.Close()
+			return 0, "", fmt.Errorf("snapshot file changed: %s", e.relPath)
+		}
 	}
 
 	if err := tw.Close(); err != nil {
@@ -132,21 +148,43 @@ func copyFileAndHash(srcPath, dstPath string) (int64, string, error) {
 	return n, hex.EncodeToString(hasher.Sum(nil)), nil
 }
 
+// PrepareAndPack stages both formats from the same private, closed build.
+// Callers own the work directory until all outputs have been verified.
+func PrepareAndPack(ctx context.Context, workDir, outDir string, manifest *Manifest, maxPackMB int) (*Manifest, error) {
+	var inventory objstore.SnapshotInventory
+	_, err := treedb.PrepareSnapshot(ctx, workDir, treedb.SnapshotPolicy{
+		SegmentTargetBytes: buildValueLogMaxSegmentBytes,
+		Stage: func(ctx context.Context, _ treedb.SnapshotPreparation) error {
+			var err error
+			inventory, err = objstore.CaptureSnapshotInventory(ctx, workDir)
+			return err
+		},
+	})
+	if err != nil {
+		return nil, fmt.Errorf("prepare snapshot: %w", err)
+	}
+	entries := make([]packEntry, 0, len(inventory.Files))
+	for _, file := range inventory.Files {
+		entries = append(entries, packEntry{absPath: filepath.Join(workDir, filepath.FromSlash(file.Path)), relPath: file.Path, size: file.Bytes, sha: file.SHA256})
+	}
+	packed, err := packEntries(outDir, manifest, maxPackMB, entries)
+	if err != nil {
+		return nil, err
+	}
+	_, err = objstore.ExportStaticWithOptions(ctx, workDir, filepath.Join(outDir, RemoteSnapshotDir), objstore.StaticOptions{PublicFiles: true, Inventory: &inventory})
+	if err != nil {
+		return nil, fmt.Errorf("export static TreeDB snapshot: %w", err)
+	}
+	return packed, nil
+}
+
 // PackDir archives a closed TreeDB workDir into outDir/formal-papers-treedb.tar.gz
 // (full offline pack), outDir/formal-papers-meta.tar.gz (index-local metadata pack
 // excluding value_vlog/*.log and leaf_vlog/*.log), and outDir/segments/<path>
 // (immutable value-log/leaf-log segments for HTTP Range lazy loading), writes
 // manifest.json and SHA256SUMS, and enforces pack and index.db ceilings.
 func PackDir(workDir, outDir string, manifest *Manifest, maxPackMB int) (*Manifest, error) {
-	if maxPackMB <= 0 {
-		maxPackMB = DefaultMaxPackMB
-	}
-	if err := os.MkdirAll(outDir, 0o755); err != nil {
-		return nil, fmt.Errorf("create out dir: %w", err)
-	}
-
 	var entries []packEntry
-	var indexDBBytes int64
 
 	err := filepath.WalkDir(workDir, func(path string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
@@ -175,9 +213,6 @@ func PackDir(workDir, outDir string, manifest *Manifest, maxPackMB int) (*Manife
 			return err
 		}
 		relSlash := filepath.ToSlash(rel)
-		if base == "index.db" {
-			indexDBBytes += info.Size()
-		}
 		entries = append(entries, packEntry{
 			absPath: path,
 			relPath: relSlash,
@@ -188,11 +223,28 @@ func PackDir(workDir, outDir string, manifest *Manifest, maxPackMB int) (*Manife
 	if err != nil {
 		return nil, fmt.Errorf("walk work dir: %w", err)
 	}
+	return packEntries(outDir, manifest, maxPackMB, entries)
+}
+
+func packEntries(outDir string, manifest *Manifest, maxPackMB int, entries []packEntry) (*Manifest, error) {
+	if maxPackMB <= 0 {
+		maxPackMB = DefaultMaxPackMB
+	}
+	if err := os.MkdirAll(outDir, 0o755); err != nil {
+		return nil, fmt.Errorf("create out dir: %w", err)
+	}
+
+	var indexDBBytes int64
+	for _, e := range entries {
+		if filepath.Base(e.relPath) == "index.db" {
+			indexDBBytes += e.size
+		}
+	}
 	if len(entries) == 0 {
 		return nil, errors.New("no files found to pack in work dir")
 	}
 	if indexDBBytes > MaxIndexDBBytes {
-		return nil, fmt.Errorf("index.db size %d bytes exceeds 64 MiB ceiling (%d bytes)", indexDBBytes, MaxIndexDBBytes)
+		return nil, fmt.Errorf("index.db size %d bytes exceeds browser ceiling (%d bytes)", indexDBBytes, MaxIndexDBBytes)
 	}
 
 	sort.Slice(entries, func(i, j int) bool { return entries[i].relPath < entries[j].relPath })
@@ -250,6 +302,9 @@ func PackDir(workDir, outDir string, manifest *Manifest, maxPackMB int) (*Manife
 				return nil, err
 			}
 			blocks := int((n + DefaultRangeBlockSize - 1) / DefaultRangeBlockSize)
+			if re.entry.sha != "" && (n != re.entry.size || segSHA != re.entry.sha) {
+				return nil, fmt.Errorf("snapshot segment changed: %s", re.segPath)
+			}
 			remoteSegs = append(remoteSegs, RemoteSegmentMeta{
 				Path:   re.segPath,
 				URL:    "./release/segments/" + re.segPath,
@@ -298,6 +353,16 @@ func PackDir(workDir, outDir string, manifest *Manifest, maxPackMB int) (*Manife
 	}
 
 	return &outManifest, nil
+}
+
+// ExportRemoteSnapshot publishes the quiesced database under a separate
+// staging root so the canonical pointer cannot overwrite the legacy manifest
+// used by existing browser assets and the skill renderer.
+func ExportRemoteSnapshot(ctx context.Context, workDir, outDir string) error {
+	_, err := objstore.ExportStaticWithOptions(ctx, workDir, filepath.Join(outDir, RemoteSnapshotDir), objstore.StaticOptions{
+		PublicFiles: true,
+	})
+	return err
 }
 
 // UnpackTarGz extracts packPath into destDir, failing closed on path traversal,
@@ -373,7 +438,7 @@ func UnpackTarGz(packPath, destDir string, maxPackMB int) error {
 			if filepath.Base(clean) == "index.db" {
 				indexDBBytes += hdr.Size
 				if indexDBBytes > MaxIndexDBBytes {
-					return fmt.Errorf("unpacked index.db %d bytes exceeds 64 MiB ceiling", indexDBBytes)
+					return fmt.Errorf("unpacked index.db %d bytes exceeds browser ceiling", indexDBBytes)
 				}
 			}
 			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {

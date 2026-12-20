@@ -3,16 +3,36 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"math"
+	"net/http"
+	"os"
+	"path"
 	"syscall/js"
+	"time"
 
 	"github.com/snissn/frontier-math/tools/internal/searchdb"
-	"github.com/snissn/gomap/TreeDB/readonly"
+	"treedb.dev/readonly"
+	"treedb.dev/readonly/remote"
 )
+
+// Report the time to HTTP 206 headers without consuming the SDK's streaming body.
+type observedFetch struct{ remote.FetchTransport }
+
+func (t observedFetch) RoundTrip(req *http.Request) (*http.Response, error) {
+	start := time.Now()
+	resp, err := t.FetchTransport.RoundTrip(req)
+	if err == nil && resp.StatusCode == http.StatusPartialContent {
+		var first, last int64
+		if n, _ := fmt.Sscanf(resp.Header.Get("Content-Range"), "bytes %d-%d/", &first, &last); n == 2 && first >= 0 && last >= first {
+			js.Global().Call("snapshotRange", path.Base(req.URL.Path), first, last-first+1, time.Since(start).Seconds()*1000)
+		}
+	}
+	return resp, err
+}
 
 type request struct {
 	args  js.Value
@@ -37,10 +57,9 @@ func main() {
 	js.Global().Set("treedbRequest", handler)
 	js.Global().Call("treedbReady")
 
-	var eng *searchdb.Engine
+	var app atlas
 	for req := range queue {
-		next, result, err := dispatch(eng, req.args)
-		eng = next
+		result, err := app.run(req.args)
 		if err != nil {
 			req.reply.Invoke(jsError(err), js.Null())
 		} else {
@@ -110,173 +129,134 @@ func positiveUint32Field(a js.Value, key string) (uint32, bool) {
 	return uint32(f), true
 }
 
-type readResult struct {
-	data []byte
-	err  error
+// The worker serializes UI requests. TreeDB owns every database and reader.
+// Keep search caches only while the pinned generation is unchanged.
+type atlas struct {
+	session *remote.Session
+	db      *readonly.DB
+	engine  *searchdb.Engine
 }
 
-type jsRemoteReaderAt struct {
-	path string
-	size int64
-}
-
-func (r *jsRemoteReaderAt) ReadAt(p []byte, off int64) (int, error) {
-	if off < 0 {
-		return 0, errors.New("negative offset")
-	}
-	if len(p) == 0 {
-		return 0, nil
-	}
-	if off >= r.size {
-		return 0, io.EOF
-	}
-	want := len(p)
-	hitEOF := false
-	if off+int64(want) > r.size {
-		want = int(r.size - off)
-		hitEOF = true
-	}
-
-	ch := make(chan readResult, 1)
-	cb := js.FuncOf(func(_ js.Value, args []js.Value) any {
-		var res readResult
-		switch {
-		case len(args) > 0 && !args[0].IsNull() && !args[0].IsUndefined():
-			msg := args[0].String()
-			if args[0].Type() == js.TypeObject {
-				if m := args[0].Get("message"); m.Type() == js.TypeString && m.String() != "" {
-					msg = m.String()
-				}
+func (a *atlas) query(ctx context.Context, req js.Value) (js.Value, error) {
+	var result js.Value
+	err := a.session.Read(ctx, func(db *readonly.DB) error {
+		if db != a.db {
+			engine, err := searchdb.NewEngine(db)
+			if err != nil {
+				return err
 			}
-			res.err = errors.New(msg)
-		case len(args) >= 2 && !args[1].IsNull() && !args[1].IsUndefined():
-			n := args[1].Get("byteLength").Int()
-			buf := make([]byte, n)
-			if n > 0 {
-				js.CopyBytesToGo(buf, args[1])
-			}
-			res.data = buf
-		default:
-			res.err = errors.New("treedbReadRemoteRange returned no data")
+			a.engine, a.db = engine, db
 		}
-		select {
-		case ch <- res:
-		default:
+		if req.Get("op").String() == "hydrate" {
+			return nil
 		}
-		return nil
+		var err error
+		result, err = dispatch(a.engine, req)
+		return err
 	})
-	defer cb.Release()
-
-	js.Global().Call("treedbReadRemoteRange", r.path, float64(off), want, cb)
-	res := <-ch
-	if res.err != nil {
-		return 0, res.err
-	}
-	n := copy(p, res.data)
-	if hitEOF || n < len(p) {
-		return n, io.EOF
-	}
-	return n, nil
+	return result, err
 }
 
-func (r *jsRemoteReaderAt) Close() error {
-	return nil
-}
-
-func parseRemoteSegments(a js.Value) ([]readonly.RemoteSegment, error) {
-	raw := a.Get("remoteSegments")
-	if raw.IsUndefined() || raw.IsNull() {
-		return nil, nil
-	}
-	if raw.Type() != js.TypeObject {
-		return nil, errors.New("remoteSegments must be an array")
-	}
-	length := raw.Length()
-	if length == 0 {
-		return nil, nil
-	}
-	segs := make([]readonly.RemoteSegment, 0, length)
-	for i := 0; i < length; i++ {
-		item := raw.Index(i)
-		if item.Type() != js.TypeObject || item.IsNull() {
-			return nil, fmt.Errorf("remoteSegments[%d] must be an object", i)
-		}
-		p := stringField(item, "path", "")
-		if p == "" {
-			return nil, fmt.Errorf("remoteSegments[%d].path is required", i)
-		}
-		sizeVal := item.Get("size")
-		if sizeVal.Type() != js.TypeNumber {
-			return nil, fmt.Errorf("remoteSegments[%d].size must be a number", i)
-		}
-		sz := int64(sizeVal.Float())
-		if sz < 0 {
-			return nil, fmt.Errorf("remoteSegments[%d].size must be non-negative", i)
-		}
-		r := &jsRemoteReaderAt{path: p, size: sz}
-		segs = append(segs, readonly.RemoteSegment{
-			Path:   p,
-			Size:   sz,
-			Reader: r,
-			Closer: r,
-		})
-	}
-	return segs, nil
-}
-
-func dispatch(eng *searchdb.Engine, a js.Value) (*searchdb.Engine, js.Value, error) {
+func (a *atlas) run(req js.Value) (js.Value, error) {
+	ctx := context.Background()
+	op := req.Get("op").String()
 	null := js.Null()
-	if a.Type() != js.TypeObject || a.IsNull() || a.Get("op").Type() != js.TypeString {
-		return eng, null, errors.New("invalid TreeDB request")
-	}
-	op := a.Get("op").String()
-
-	if op == "open" {
-		if eng != nil {
-			_ = eng.Close()
-			eng = nil
+	if op == "hydrate" {
+		if a.session == nil {
+			s, err := remote.OpenSession(ctx, remote.Options{
+				ManifestURL: req.Get("manifestUrl").String(), CacheDir: "/cache",
+				Transport: observedFetch{remote.FetchTransport{OnBytes: func(n int) { js.Global().Call("snapshotProgress", n) }}},
+			})
+			if err != nil {
+				return null, err
+			}
+			a.session = s
+		} else if err := a.session.Refresh(ctx); err != nil {
+			return null, err
 		}
-		dir := stringField(a, "dir", "/db")
-		remoteSegs, err := parseRemoteSegments(a)
+		if _, err := a.query(ctx, req); err != nil {
+			return null, err
+		}
+		pin, err := a.session.Pin()
 		if err != nil {
-			return nil, null, err
+			return null, err
 		}
-		var next *searchdb.Engine
-		if len(remoteSegs) > 0 {
-			next, err = searchdb.OpenEngineReadOnlyRemote(dir, remoteSegs)
-		} else {
-			next, err = searchdb.OpenEngine(dir)
-		}
-		if err != nil {
-			return nil, null, err
-		}
-		out, err := jsJSON(map[string]any{
-			"ok":       true,
-			"manifest": next.Manifest(),
-		})
-		if err != nil {
-			_ = next.Close()
-			return nil, null, err
-		}
-		return next, out, nil
+		defer pin.Release()
+		return jsJSON(map[string]any{"manifest": a.engine.Manifest(), "cached": pin.Handle.MetadataCached, "mode": "lazy-range", "metadata": pin.Handle.MetadataBytes, "snapshot": pin.SnapshotID})
 	}
-
-	if eng == nil {
-		return nil, null, errors.New("TreeDB is not open")
+	if op == "wipeCache" {
+		// The worker owns this mount exclusively. Drop every generation, even
+		// when the first OpenSession failed before assigning a session.
+		if a.session != nil {
+			err := a.session.Close()
+			*a = atlas{}
+			if err != nil {
+				return null, err
+			}
+		}
+		return null, os.RemoveAll("/cache")
 	}
-
+	if a.session == nil {
+		return null, errors.New("TreeDB is not open")
+	}
 	switch op {
 	case "close":
-		err := eng.Close()
-		out, jErr := jsJSON(map[string]any{"ok": true})
+		err := a.session.Close()
+		*a = atlas{}
+		return null, err
+	case "clearCache":
+		return null, a.session.Clear(ctx)
+	case "cacheStatus", "evictSegment", "evictColdest", "clearValueLogCache":
+		pin, err := a.session.Pin()
 		if err != nil {
-			return nil, null, err
+			return null, err
 		}
-		return nil, out, jErr
+		defer pin.Release()
+		h := pin.Handle
+		switch op {
+		case "evictSegment":
+			return null, h.EvictSegment(stringField(req, "path", ""))
+		case "evictColdest":
+			return null, h.EvictOldest(req.Get("fraction").Float())
+		case "clearValueLogCache":
+			return null, h.EvictOldest(1)
+		}
+		inventory, err := h.CacheInventory()
+		if err != nil {
+			return null, err
+		}
+		return jsJSON(map[string]any{"inventory": inventory, "stats": h.Stats(), "metadata": h.MetadataBytes})
+	}
+	prev := a.db
+	before := a.session.Stats()
+	out, err := a.query(ctx, req)
+	if err != nil {
+		return null, err
+	}
+	if prev != a.db {
+		before = remote.SessionStats{}
+		manifest, err := jsJSON(a.engine.Manifest())
+		if err != nil {
+			return null, err
+		}
+		js.Global().Call("snapshotChanged", manifest)
+	}
+	after := a.session.Stats()
+	if out.Type() == js.TypeObject && !out.IsNull() && !js.Global().Get("Array").Call("isArray", out).Bool() {
+		out.Set("rangeTelemetry", map[string]any{
+			"hits":   after.RAMHits + after.DiskHits - before.RAMHits - before.DiskHits,
+			"misses": after.RangeCalls - before.RangeCalls, "netBytes": after.OriginBytesRead - before.OriginBytesRead})
+	}
+	return out, nil
+}
 
+func dispatch(eng *searchdb.Engine, a js.Value) (js.Value, error) {
+	null := js.Null()
+	op := a.Get("op").String()
+	switch op {
 	case "stats":
 		out, err := jsJSON(eng.Stats())
-		return eng, out, err
+		return out, err
 
 	case "search":
 		q := searchdb.SearchQuery{
@@ -296,68 +276,68 @@ func dispatch(eng *searchdb.Engine, a js.Value) (*searchdb.Engine, js.Value, err
 		}
 		res, err := eng.Search(q)
 		if err != nil {
-			return eng, null, err
+			return null, err
 		}
 		out, err := jsJSON(res)
-		return eng, out, err
+		return out, err
 
 	case "module":
 		mod := stringField(a, "module", "")
 		if mod == "" {
-			return eng, null, errors.New("module parameter is required")
+			return null, errors.New("module parameter is required")
 		}
 		res, err := eng.Module(mod)
 		if err != nil {
-			return eng, null, err
+			return null, err
 		}
 		out, err := jsJSON(res)
-		return eng, out, err
+		return out, err
 
 	case "atlas":
 		res, err := eng.Atlas()
 		if err != nil {
-			return eng, null, err
+			return null, err
 		}
 		out, err := jsJSON(res)
-		return eng, out, err
+		return out, err
 
 	case "areaDetail":
 		area := stringField(a, "area", "")
 		if area == "" {
-			return eng, null, errors.New("area parameter is required")
+			return null, errors.New("area parameter is required")
 		}
 		subarea := stringField(a, "subarea", "")
 		res, err := eng.AreaDetail(area, subarea)
 		if err != nil {
-			return eng, null, err
+			return null, err
 		}
 		out, err := jsJSON(res)
-		return eng, out, err
+		return out, err
 
 	case "paper":
 		id := stringField(a, "id", "")
 		if id == "" {
-			return eng, null, errors.New("id parameter is required")
+			return null, errors.New("id parameter is required")
 		}
 		limit := intField(a, "limit", 60)
 		res, err := eng.PaperDetail(id, limit)
 		if err != nil {
-			return eng, null, err
+			return null, err
 		}
 		out, err := jsJSON(res)
-		return eng, out, err
+		return out, err
 
 	case "decl":
 		declID, ok := positiveUint32Field(a, "declId")
 		if !ok {
-			return eng, null, errors.New("declId parameter must be a positive uint32")
+			return null, errors.New("declId parameter must be a positive uint32")
 		}
 		res, err := eng.DeclDetail(declID)
 		if err != nil {
-			return eng, null, err
+			return null, err
 		}
 		out, err := jsJSON(res)
-		return eng, out, err
+		return out, err
 
 	case "authors":
 		q := stringField(a, "q", "")
@@ -365,34 +345,34 @@ func dispatch(eng *searchdb.Engine, a js.Value) (*searchdb.Engine, js.Value, err
 		offset := intField(a, "offset", 0)
 		res, err := eng.Authors(q, limit, offset)
 		if err != nil {
-			return eng, null, err
+			return null, err
 		}
 		out, err := jsJSON(res)
-		return eng, out, err
+		return out, err
 
 	case "authorDetail":
 		norm := stringField(a, "norm", "")
 		if norm == "" {
-			return eng, null, errors.New("norm parameter is required")
+			return null, errors.New("norm parameter is required")
 		}
 		res, err := eng.AuthorDetail(norm)
 		if err != nil {
-			return eng, null, err
+			return null, err
 		}
 		out, err := jsJSON(res)
-		return eng, out, err
+		return out, err
 
 	case "randomMega":
 		area := stringField(a, "area", "")
 		seed := uint64Field(a, "seed")
 		res, err := eng.RandomMega(area, seed)
 		if err != nil {
-			return eng, null, err
+			return null, err
 		}
 		out, err := jsJSON(res)
-		return eng, out, err
+		return out, err
 
 	default:
-		return eng, null, fmt.Errorf("unknown TreeDB operation %q", op)
+		return null, fmt.Errorf("unknown TreeDB operation %q", op)
 	}
 }

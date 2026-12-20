@@ -278,7 +278,7 @@ func runBuild(args []string, _ io.Writer, stderr io.Writer) error {
 			scratch, time.Since(start).Round(time.Millisecond), manifest.TotalFiles, manifest.TotalDecls, manifest.MegatheoremCount)
 		return nil
 	}
-	packed, err := searchdb.PackDir(scratch, *outDir, manifest, *maxPackMB)
+	packed, err := searchdb.PrepareAndPack(context.Background(), scratch, *outDir, manifest, *maxPackMB)
 	if err != nil {
 		return err
 	}
@@ -327,8 +327,10 @@ func runEmbedImport(args []string, _ io.Writer, stderr io.Writer) error {
 		return fmt.Errorf("reopen for manifest: %w", err)
 	}
 	manifest := eng.Manifest()
-	_ = eng.Close()
-	packed, err := searchdb.PackDir(*workDir, *outDir, &manifest, *maxPackMB)
+	if err := eng.Close(); err != nil {
+		return fmt.Errorf("close manifest reader: %w", err)
+	}
+	packed, err := searchdb.PrepareAndPack(context.Background(), *workDir, *outDir, &manifest, *maxPackMB)
 	if err != nil {
 		return err
 	}

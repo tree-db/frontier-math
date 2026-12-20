@@ -2,9 +2,8 @@
 "use strict";
 
 (() => {
-  const STORE_NAME = "formal-papers-v1";
-  const DEFAULT_PACK_URL = "./release/formal-papers-treedb.tar.gz";
-  const MANIFEST_URL = "./release/manifest.json";
+  const STORE_NAME = "formal-papers-snapshots-v2";
+  const MANIFEST_URL = "./release/v1/manifest.json";
   const GITHUB_REPO_URL = "https://github.com/snissn/frontier-math";
   const GITHUB_RELEASE_TAG_URL = `${GITHUB_REPO_URL}/releases/tag/treedb-index-latest`;
   const GITHUB_RELEASE_API = "https://api.github.com/repos/snissn/formal-papers/releases/tags/treedb-index-latest";
@@ -297,6 +296,7 @@
   function syncDebugState() {
     window.__formalPapersState = {
       ready: state.ready,
+      hydrating: state.hydrating,
       cached: state.cached,
       cacheMode: state.cacheMode,
       cacheStatus: state.cacheStatus,
@@ -333,6 +333,14 @@
       }
       if (msg.type === "range_event") {
         handleRangeEvent(msg);
+        return;
+      }
+      if (msg.type === "cache_hits") {
+        if (state.cacheStatus) {
+          state.cacheStatus.hits += msg.hits;
+          if (state.opfsOpen) renderOpfsKpis();
+          syncDebugState();
+        }
         return;
       }
       if (msg.type === "cache_status") {
@@ -807,38 +815,6 @@
 
   // --- Manifest & Best-Effort GitHub Release Metadata ---
 
-  async function loadPrimaryManifest() {
-    const params = new URLSearchParams(window.location.search);
-    const packOverride = params.get("pack");
-    const resp = await fetch(MANIFEST_URL, { cache: "no-cache" });
-    if (!resp.ok) {
-      throw Object.assign(
-        new Error(`Failed to fetch ${MANIFEST_URL} (HTTP ${resp.status}). Make sure the index pack has been built and published.`),
-        { code: "MANIFEST_ERROR" }
-      );
-    }
-    const manifest = await resp.json();
-    const packUrl = packOverride || manifest.pack_url || (manifest.pack_file ? `./release/${manifest.pack_file}` : DEFAULT_PACK_URL);
-    const sha256 = manifest.pack_sha256 || manifest.sha256 || "";
-    const forceFullPack = Boolean(packOverride);
-    const metaUrl = manifest.meta_url || (manifest.meta_file ? `./release/${manifest.meta_file}` : "");
-    const metaSha256 = manifest.meta_sha256 || "";
-    const metaBytes = Number(manifest.meta_bytes) || 0;
-    const blockSize = Number(manifest.block_size) || 131072;
-    const remoteSegments = Array.isArray(manifest.remote_segments) ? manifest.remote_segments : [];
-    return {
-      manifest,
-      packUrl,
-      sha256,
-      forceFullPack,
-      metaUrl,
-      metaSha256,
-      metaBytes,
-      blockSize,
-      remoteSegments
-    };
-  }
-
   async function enrichFromGitHubReleaseBestEffort() {
     // Strictly best-effort: silently degrades on HTTP 403 rate limit or offline
     // with zero console errors.
@@ -889,57 +865,42 @@
 
   // --- Hydration Lifecycle ---
 
-  async function hydrateAndBoot({ force = false } = {}) {
+  async function hydrateAndBoot({ force = false, background = false } = {}) {
     if (state.hydrating) return;
     state.hydrating = true;
-    state.ready = false;
-    dom.body.dataset.appState = "hydrating";
-    dom.resyncBtn.disabled = true;
-    dom.searchInput.disabled = true;
-    hideError();
-    dom.hydrationPanel.hidden = false;
-    dom.statTray.hidden = true;
-    dom.atlasView.hidden = true;
-    dom.areaRoom.hidden = true;
-    dom.feedView.hidden = true;
-    dom.resultsList.textContent = "";
-    dom.resultsCount.textContent = "";
-    dom.resultsTiming.textContent = "";
-    dom.hydrationLabel.textContent = force ? "Re-syncing latest index pack\u2026" : "Checking local OPFS cache\u2026";
-    dom.hydrationBar.style.width = "10%";
-    dom.hydrationMeta.textContent = "";
-    setStatus("Syncing\u2026", "syncing");
+    syncDebugState();
+    if (!background) {
+      state.ready = false;
+      dom.body.dataset.appState = "hydrating";
+      dom.resyncBtn.disabled = true;
+      dom.searchInput.disabled = true;
+      hideError();
+      dom.hydrationPanel.hidden = false;
+      dom.statTray.hidden = true;
+      dom.atlasView.hidden = true;
+      dom.areaRoom.hidden = true;
+      dom.feedView.hidden = true;
+      dom.resultsList.textContent = "";
+      dom.resultsCount.textContent = "";
+      dom.resultsTiming.textContent = "";
+      dom.hydrationLabel.textContent = force ? "Re-syncing latest index pack\u2026" : "Checking local OPFS cache\u2026";
+      dom.hydrationBar.style.width = "10%";
+      dom.hydrationMeta.textContent = "";
+      setStatus("Syncing\u2026", "syncing");
+    }
 
     const t0 = performance.now();
     try {
-      const {
-        manifest: fileManifest,
-        packUrl,
-        sha256,
-        forceFullPack,
-        metaUrl,
-        metaSha256,
-        metaBytes,
-        blockSize,
-        remoteSegments
-      } = await loadPrimaryManifest();
       const hydrateRes = await rpc({
         op: "hydrate",
         store: STORE_NAME,
         manifestUrl: new URL(MANIFEST_URL, window.location.href).href,
-        packUrl,
-        sha256,
-        forceFullPack,
-        metaUrl,
-        metaSha256,
-        metaBytes,
-        blockSize,
-        remoteSegments,
-        force
+        force, background
       });
+      if (background && hydrateRes.snapshot === state.manifest?.snapshot_id) return;
 
       const statsRes = await rpc({ op: "stats" });
-      const mergedManifest = Object.assign({}, fileManifest, hydrateRes?.manifest || {}, statsRes?.manifest || {});
+      const mergedManifest = Object.assign({}, { snapshot_id: hydrateRes.snapshot }, hydrateRes?.manifest || {}, statsRes?.manifest || {});
       state.manifest = mergedManifest;
       state.cached = !!hydrateRes?.cached;
       state.cacheMode = hydrateRes?.mode || "full-pack";
@@ -951,6 +912,7 @@
       state.allKinds = Array.isArray(statsRes?.kinds) ? statsRes.kinds : [];
       state.total = mergedManifest.total_decls || 0;
       state.ready = true;
+      syncDebugState();
       dom.body.dataset.appState = "ready";
 
       const bootMs = performance.now() - t0;
@@ -990,10 +952,13 @@
       // Non-blocking best-effort enrichment
       enrichFromGitHubReleaseBestEffort();
     } catch (err) {
+      // Session.Refresh keeps the current snapshot usable on a network error.
+      if (background) return;
       dom.resyncBtn.disabled = false;
       showError(err?.code || "WORKER_ERROR", err?.message || String(err));
     } finally {
       state.hydrating = false;
+      syncDebugState();
     }
   }
 
@@ -2760,12 +2725,12 @@
           if (randomMeta.tele.misses > 0) {
             parts.push(`+${formatInt(randomMeta.tele.misses)}\u00d7 HTTP 206 (${formatIEC(randomMeta.tele.netBytes || 0, 0)})`);
           } else if (randomMeta.tele.hits > 0) {
-            parts.push("OPFS HIT");
+            parts.push(state.cacheStatus?.persistent === false ? "MEMORY HIT" : "CACHE HIT");
           } else {
             parts.push("INDEX LOCAL");
           }
         } else {
-          parts.push("OPFS HIT");
+          parts.push(state.cacheStatus?.persistent === false ? "MEMORY HIT" : "CACHE HIT");
         }
         if (randomMeta.totalMegas > 0) {
           parts.push(`${formatInt(randomMeta.totalMegas)} megatheorems`);
@@ -3236,7 +3201,7 @@
       dom.miniOpfsReadout.textContent = "Initializing TreeDB OPFS\u2026";
       return;
     }
-    const parts = [];
+    const parts = cs.persistent === false ? ["Memory only"] : [];
     if (state.lastOpElapsedMs !== null) {
       parts.push(`\u26a1 ${formatMs(state.lastOpElapsedMs)}`);
     }
@@ -3245,7 +3210,7 @@
       if (tele && tele.misses > 0) {
         parts.push(`+${formatInt(tele.misses)}\u00d7 HTTP 206 (${formatIEC(tele.netBytes || 0, 0)})`);
       } else if (tele && tele.hits > 0) {
-        parts.push("OPFS HIT");
+        parts.push(state.cacheStatus?.persistent === false ? "MEMORY HIT" : "CACHE HIT");
       } else if (state.lastOpElapsedMs !== null) {
         parts.push("INDEX LOCAL");
       }
@@ -3279,7 +3244,7 @@
         const totalStr = totalBytes >= 10 * 1024 * 1024
           ? formatMiBValue(totalBytes, 0)
           : formatMiBValue(totalBytes, 1);
-        dom.opfsBtnLabel.textContent = `OPFS \u00b7 ${localStr} / ${totalStr} MiB`;
+        dom.opfsBtnLabel.textContent = `${cs.persistent === false ? "Memory" : "OPFS"} \u00b7 ${localStr} / ${totalStr} MiB`;
         return;
       }
     }
@@ -3987,12 +3952,15 @@
   dom.opfsWipeAllBtn.addEventListener("click", async () => {
     closeOpfsInspector();
     closeDeclRoom();
+    try {
+      await rpc({ op: "wipeCache" });
+    } catch (err) {
+      showError(err.code || "WORKER_ERROR", err.message);
+      return;
+    }
     state.rangeEvents = [];
     state.cacheStatus = null;
     updateOpfsTriggerMeter();
-    try {
-      await rpc({ op: "clearCache", store: STORE_NAME }).catch(() => {});
-    } catch (_) {}
     await hydrateAndBoot({ force: true });
   });
 
@@ -4010,7 +3978,7 @@
 
   dom.errorClearBtn.addEventListener("click", async () => {
     try {
-      await rpc({ op: "clearCache", store: STORE_NAME });
+      await rpc({ op: "wipeCache" });
     } catch (_) {
       resetWorker();
     }
@@ -4864,19 +4832,7 @@
     if (!state.ready || state.hydrating) return;
     if (!lastHiddenAt || Date.now() - lastHiddenAt < 180000) return;
     lastHiddenAt = 0;
-    fetch(MANIFEST_URL, { cache: "no-store" })
-      .then(r => (r.ok ? r.json() : null))
-      .then(fresh => {
-        if (!fresh || !state.manifest || state.hydrating) return;
-        const curMeta = state.manifest.meta_sha256 || "";
-        const curPack = state.manifest.pack_sha256 || "";
-        const newMeta = fresh.meta_sha256 || "";
-        const newPack = fresh.pack_sha256 || "";
-        if ((newMeta && curMeta && newMeta !== curMeta) || (newPack && curPack && newPack !== curPack)) {
-          hydrateAndBoot({ force: false });
-        }
-      })
-      .catch(() => {});
+    hydrateAndBoot({ background: true });
   });
 
   // Release OPFS Web Lock & sync handles immediately when navigating or refreshing.

@@ -50,6 +50,18 @@ function startStaticServer(rootDir, port) {
   return new Promise((resolve, reject) => {
     const server = http.createServer((req, res) => {
       const reqUrl = new URL(req.url || "/", "http://127.0.0.1");
+      if (reqUrl.pathname.startsWith("/release/") && process.env.TEST_R2_PORT) {
+        const upstream = http.request({
+          hostname: "127.0.0.1", port: Number(process.env.TEST_R2_PORT),
+          path: reqUrl.pathname + reqUrl.search, method: req.method, headers: req.headers
+        }, response => {
+          res.writeHead(response.statusCode, response.headers);
+          response.pipe(res);
+        });
+        upstream.on("error", () => { res.writeHead(502); res.end(); });
+        upstream.end();
+        return;
+      }
       let rel = decodeURIComponent(reqUrl.pathname);
       if (rel === "/") rel = "/index.html";
       const filePath = path.resolve(rootDir, "." + rel);
@@ -132,7 +144,7 @@ async function main() {
 
   let browser;
   try {
-    browser = await pw.chromium.launch({ headless: true });
+    browser = await pw.chromium.launch({ headless: true, executablePath: process.env.CHROME });
     const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
     const page = await context.newPage();
 
@@ -143,8 +155,7 @@ async function main() {
       if (msg.type() === "error") {
         const text = msg.text();
         // Ignore Chromium's own network-layer log for the intentionally mocked 403 GitHub API route.
-        if (text.includes("status of 403") && text.includes("api.github.com")) return;
-        if (text === "Failed to load resource: the server responded with a status of 403 ()") return;
+        if (text.includes("status of 403") && msg.location().url.startsWith("https://api.github.com/repos/snissn/formal-papers/")) return;
         consoleErrors.push(text);
       }
     });
@@ -169,9 +180,9 @@ async function main() {
       });
     });
 
-    // 1. Initial load: OPFS hydration from .tar.gz
+    // 1. Initial load with a real search instead of the Atlas landing page
     console.log("[e2e] 1. Initial load & OPFS hydration...");
-    await page.goto(url, { waitUntil: "domcontentloaded" });
+    await page.goto(url + "?q=" + encodeURIComponent(opts.query || "algebra"), { waitUntil: "domcontentloaded" });
     await page.waitForSelector('body[data-app-state="ready"]', { timeout: 60000 });
 
     const firstState = await page.evaluate(() => window.__formalPapersState);
@@ -188,6 +199,31 @@ async function main() {
     await page.waitForTimeout(200);
     const afterSearch = await page.evaluate(() => window.__formalPapersState);
     assert(afterSearch.hitsCount > 0, `expected hits for "${searchTerm}", got 0`);
+
+    await page.waitForFunction(() => !window.__formalPapersState.hydrating);
+    // A failed foreground refresh must leave the previous search usable.
+    const manifest = "**/release/v1/manifest.json*";
+    const broken = route => route.fulfill({ status: 200, contentType: "application/json", body: "{}" });
+    await context.route(manifest, broken);
+    const refresh = page.waitForResponse(response => response.url().includes("/release/v1/manifest.json"));
+    await page.evaluate(() => {
+      const now = Date.now;
+      try {
+        Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+        Date.now = () => now() - 181000;
+        document.dispatchEvent(new Event("visibilitychange"));
+      } finally {
+        delete document.visibilityState;
+        Date.now = now;
+      }
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    await refresh;
+    await page.waitForFunction(() => !window.__formalPapersState.hydrating);
+    await context.unroute(manifest, broken);
+    assert(await page.locator("#search-input").isEnabled(), "refresh disabled search");
+    assert(await page.locator(".result-card").count() > 0, "refresh erased the current results");
+    assert(await page.locator("#error-banner").isHidden(), "background failure blocked the current view");
 
     // 3. Facet click
     console.log("[e2e] 3. Testing facet filter...");
@@ -210,16 +246,17 @@ async function main() {
 
     // Close Declaration Proof View via Escape
     await page.keyboard.press("Escape");
-    await page.waitForSelector("#decl-room[hidden]", { timeout: 5000 });
+    await page.waitForSelector("#decl-room[hidden]", { state: "attached", timeout: 5000 });
 
     // 4b. Open OPFS Storage & Live Piece-Map Inspector modal
     console.log("[e2e] 4b. Testing OPFS Storage & Piece-Map Inspector modal...");
     assert(await page.locator("#opfs-modal[hidden]").count() === 1, "OPFS modal should be hidden by default");
     await page.locator("#opfs-inspector-btn").click();
     await page.waitForSelector("#opfs-modal:not([hidden])", { timeout: 5000 });
+    await page.waitForSelector("#opfs-io-tbody .io-pill--miss", { state: "attached", timeout: 5000 });
     assert((await page.locator("#opfs-segments .segment-row").count()) >= 1, "expected at least one segment row in OPFS modal");
     await page.keyboard.press("Escape");
-    await page.waitForSelector("#opfs-modal[hidden]", { timeout: 5000 });
+    await page.waitForSelector("#opfs-modal[hidden]", { state: "attached", timeout: 5000 });
 
     const desktopPng = path.join(opts.out, "desktop-1440.png");
     await page.screenshot({ path: desktopPng, fullPage: false });
@@ -234,6 +271,15 @@ async function main() {
     const reloadState = await page.evaluate(() => window.__formalPapersState);
     assert(reloadState && reloadState.cached === true, `expected reload cached=true, got ${reloadState?.cached}`);
     console.log(`[e2e] Reload cache hit confirmed (cached=true, reloadMs=${reloadMs}ms)`);
+
+    await page.waitForFunction(() => !window.__formalPapersState.hydrating);
+    await page.locator("#opfs-inspector-btn").click();
+    await page.locator("#opfs-wipe-all-btn").click();
+    await page.waitForFunction(() => {
+      const s = window.__formalPapersState;
+      return s.ready && !s.hydrating && !s.cached && s.hitsCount > 0;
+    });
+    console.log("[e2e] Wipe forced a cold re-open");
 
     // 6. Mobile viewport (390x844) + zero horizontal overflow
     console.log("[e2e] 6. Verifying mobile viewport (390x844)...");

@@ -14,7 +14,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/snissn/gomap/TreeDB/iterator"
+	"treedb.dev/engine/iterator"
 )
 
 func normalizeToInt8(src []float64) []int8 {

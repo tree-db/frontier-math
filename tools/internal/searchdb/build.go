@@ -5,6 +5,7 @@ package searchdb
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -16,7 +17,7 @@ import (
 	"time"
 
 	"github.com/snissn/frontier-math/tools/internal/leanparse"
-	treedb "github.com/snissn/gomap/TreeDB"
+	treedb "treedb.dev"
 )
 
 // SourceSpec describes one upstream frontier AI lab repository to index.
@@ -457,7 +458,7 @@ func selectFileDecls(decls []leanparse.Decl, maxPerFile int) []leanparse.Decl {
 // BuildIndex parses Lean 4 files and manuscripts across opts.Sources (or
 // opts.RepoDir when Sources is empty), writes a compacted TreeDB database into
 // opts.WorkDir, and returns the resulting Manifest.
-func BuildIndex(opts BuildOptions) (*Manifest, error) {
+func BuildIndex(opts BuildOptions) (out *Manifest, retErr error) {
 	if opts.WorkDir == "" || (opts.RepoDir == "" && len(opts.Sources) == 0) {
 		return nil, fmt.Errorf("WorkDir and either RepoDir or Sources are required")
 	}
@@ -672,7 +673,7 @@ func BuildIndex(opts BuildOptions) (*Manifest, error) {
 	closed := false
 	defer func() {
 		if !closed {
-			_ = db.Close()
+			retErr = errors.Join(retErr, db.Close())
 		}
 	}()
 
@@ -1810,10 +1811,10 @@ func BuildIndex(opts BuildOptions) (*Manifest, error) {
 	if err := db.Checkpoint(); err != nil {
 		return nil, fmt.Errorf("final checkpoint: %w", err)
 	}
+	closed = true
 	if err := db.Close(); err != nil {
 		return nil, fmt.Errorf("close db: %w", err)
 	}
-	closed = true
 	return manifest, nil
 }
 

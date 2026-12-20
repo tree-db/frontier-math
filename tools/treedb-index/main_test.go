@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -132,7 +133,7 @@ end SpectralGap
 		t.Fatalf("BuildIndex: %v", err)
 	}
 
-	packed, err := searchdb.PackDir(dbDir, outDir, manifest, searchdb.DefaultMaxPackMB)
+	packed, err := searchdb.PrepareAndPack(context.Background(), dbDir, outDir, manifest, searchdb.DefaultMaxPackMB)
 	if err != nil {
 		t.Fatalf("PackDir: %v", err)
 	}
@@ -160,12 +161,12 @@ func TestOpenEngine_Errors(t *testing.T) {
 	}
 
 	// Both --db and --remote.
-	if _, _, err := openEngine(ctx, fx.dbDir, "", "https://math.treedb.dev/release/manifest.json", ""); err == nil {
+	if _, _, err := openEngine(ctx, fx.dbDir, "", "https://math.treedb.dev/release/v1/manifest.json", ""); err == nil {
 		t.Fatal("expected error when both --db and --remote are given")
 	}
 
 	// Both --pack and --remote.
-	if _, _, err := openEngine(ctx, "", fx.packPath, "https://math.treedb.dev/release/manifest.json", ""); err == nil {
+	if _, _, err := openEngine(ctx, "", fx.packPath, "https://math.treedb.dev/release/v1/manifest.json", ""); err == nil {
 		t.Fatal("expected error when both --pack and --remote are given")
 	}
 
@@ -484,8 +485,52 @@ func TestCLI_DetailSubcommands(t *testing.T) {
 	}
 }
 
+func addSemanticFixture(t *testing.T, fx testFixture) {
+	t.Helper()
+	const dims = 32
+	const token = "bialgebra"
+	vector := bytes.Repeat([]byte{22}, dims)
+	dir := t.TempDir()
+
+	vocab := binary.LittleEndian.AppendUint32([]byte("PVOC"), dims)
+	vocab = binary.LittleEndian.AppendUint32(vocab, 1)
+	vocab = binary.LittleEndian.AppendUint16(vocab, uint16(len(token)))
+	vocab = append(vocab, token...)
+	vocab = append(vocab, vector...)
+
+	docs := binary.LittleEndian.AppendUint32([]byte("PDOC"), dims)
+	docs = binary.LittleEndian.AppendUint32(docs, uint32(fx.manifest.TotalDecls))
+	for id := uint32(1); id <= uint32(fx.manifest.TotalDecls); id++ {
+		docs = binary.LittleEndian.AppendUint32(docs, id)
+		docs = append(docs, vector...)
+	}
+
+	vocabFile := filepath.Join(dir, "vocab.bin")
+	docsFile := filepath.Join(dir, "docs.bin")
+	if err := os.WriteFile(vocabFile, vocab, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(docsFile, docs, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := runEmbedImport([]string{"--work-dir", fx.dbDir, "--vocab-bin", vocabFile, "--docs-bin", docsFile, "--model", "fixture-32d", "--out", fx.outDir}, &bytes.Buffer{}, &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestCLI_RemoteAndMCPSubcommand(t *testing.T) {
 	fx := setupTestIndex(t)
+	addSemanticFixture(t, fx)
+	t.Run("legacy", func(t *testing.T) {
+		testCLIRemoteAndMCPSubcommand(t, fx, fx.outDir)
+	})
+	t.Run("canonical", func(t *testing.T) {
+		testCLIRemoteAndMCPSubcommand(t, fx, filepath.Join(fx.outDir, searchdb.RemoteSnapshotDir))
+	})
+}
+
+func testCLIRemoteAndMCPSubcommand(t *testing.T, fx testFixture, releaseDir string) {
+	t.Helper()
 
 	const mountPrefix = "/subpath/release/"
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -494,7 +539,7 @@ func TestCLI_RemoteAndMCPSubcommand(t *testing.T) {
 			return
 		}
 		rel := strings.TrimPrefix(r.URL.Path, mountPrefix)
-		http.ServeFile(w, r, filepath.Join(fx.outDir, filepath.FromSlash(rel)))
+		http.ServeFile(w, r, filepath.Join(releaseDir, filepath.FromSlash(rel)))
 	}))
 	defer srv.Close()
 
@@ -503,14 +548,14 @@ func TestCLI_RemoteAndMCPSubcommand(t *testing.T) {
 
 	// 1. query --remote
 	var out, errBuf bytes.Buffer
-	if err := run([]string{"query", "--remote", manifestURL, "--cache-dir", cacheDir, "--q", "bialgebra"}, &out, &errBuf); err != nil {
+	if err := run([]string{"query", "--remote", manifestURL, "--cache-dir", cacheDir, "--q", "bialgebra", "--semantic"}, &out, &errBuf); err != nil {
 		t.Fatalf("query --remote failed: %v (stderr=%s)", err, errBuf.String())
 	}
 	var qRes searchdb.SearchResult
 	if err := json.Unmarshal(out.Bytes(), &qRes); err != nil {
 		t.Fatalf("unmarshal query --remote: %v", err)
 	}
-	if qRes.Total == 0 || qRes.Hits[0].Short != "LieBialgebra" {
+	if qRes.Total == 0 || qRes.Hits[0].Short != "LieBialgebra" || qRes.SearchMode != "hybrid" {
 		t.Fatalf("unexpected query --remote result: %+v", qRes)
 	}
 
@@ -561,7 +606,7 @@ func TestCLI_RemoteAndMCPSubcommand(t *testing.T) {
 	mcpInput := strings.Join([]string{
 		`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05"}}`,
 		`{"jsonrpc":"2.0","method":"notifications/initialized"}`,
-		`{"jsonrpc":"2.0","id":"q1","method":"tools/call","params":{"name":"frontier_math_search","arguments":{"q":"bialgebra","limit":5}}}`,
+		`{"jsonrpc":"2.0","id":"q1","method":"tools/call","params":{"name":"frontier_math_search","arguments":{"q":"bialgebra","limit":5,"semantic":true}}}`,
 		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"frontier_math_stats","arguments":{}}}`,
 	}, "\n") + "\n"
 
@@ -594,7 +639,7 @@ func TestCLI_RemoteAndMCPSubcommand(t *testing.T) {
 	if err := json.Unmarshal([]byte(mcpSearchResp.Result.Content[0].Text), &mcpSearch); err != nil {
 		t.Fatalf("unmarshal mcp search payload: %v", err)
 	}
-	if mcpSearch.Total == 0 || mcpSearch.Hits[0].Short != "LieBialgebra" {
+	if mcpSearch.Total != qRes.Total || len(mcpSearch.Hits) == 0 || mcpSearch.Hits[0].Short != qRes.Hits[0].Short || mcpSearch.SearchMode != qRes.SearchMode {
 		t.Fatalf("expected LieBialgebra in mcp search result, got %+v", mcpSearch)
 	}
 
@@ -742,5 +787,53 @@ func TestSkillMD_StaticContract(t *testing.T) {
 	}
 	if checkedCmds < 5 {
 		t.Fatalf("expected SKILL.md to document at least 5 treedb-index CLI commands, found %d", checkedCmds)
+	}
+}
+
+func TestPreparationFailsBeforeEitherPack(t *testing.T) {
+	fx := setupTestIndex(t)
+	d, err := searchdb.OpenForBuild(fx.dbDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	out := filepath.Join(t.TempDir(), "unpublished")
+	if _, err := searchdb.PrepareAndPack(context.Background(), fx.dbDir, out, fx.manifest, searchdb.DefaultMaxPackMB); err == nil {
+		t.Fatal("prepared active writer")
+	}
+	if _, err := os.Stat(out); !os.IsNotExist(err) {
+		t.Fatalf("created output on failure: %v", err)
+	}
+}
+
+func TestDirectBuildPreparesOnlyForPublication(t *testing.T) {
+	repo := t.TempDir()
+	dir := filepath.Join(repo, "PaperLib", "Algebra")
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "Example.lean"), []byte("theorem algebra_example : True := trivial\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, workOnly := range []bool{true, false} {
+		out := filepath.Join(t.TempDir(), "out")
+		args := []string{"--repo", repo, "--work-dir", t.TempDir(), "--out", out}
+		if workOnly {
+			args = append(args, "--no-pack")
+		}
+		if err := runBuild(args, &bytes.Buffer{}, &bytes.Buffer{}); err != nil {
+			t.Fatal(err)
+		}
+		if workOnly {
+			if _, err := os.Stat(out); !os.IsNotExist(err) {
+				t.Fatalf("work-only build created output: %v", err)
+			}
+			continue
+		}
+		for _, f := range []string{searchdb.DefaultPackFileName, filepath.Join(searchdb.RemoteSnapshotDir, "manifest.json")} {
+			if _, err := os.Stat(filepath.Join(out, f)); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
 }

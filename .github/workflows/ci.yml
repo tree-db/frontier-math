@@ -32,12 +32,17 @@ jobs:
           GOOS=js GOARCH=wasm go build -o /tmp/treedb.wasm ./treedb-wasm
           go test -race ./...
 
+      - name: Verify the pinned Worker adapter
+        run: cloudflare/stage.sh
+
       - name: Run Python script tests
         run: |
-          python3 -m unittest scripts/test_render_skill_md.py
+          python3 -m pip install boto3==1.45.5 'moto[s3]==5.2.7'
+          python3 -m unittest discover -s scripts -p 'test_*.py'
 
-      - name: Check web JavaScript syntax
+      - name: Check web JavaScript and cache inspector replies
         run: |
           for f in web/*.js; do
             node --check "$f"
           done
+          node --test web/test/worker.test.mjs

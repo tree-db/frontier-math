@@ -6,11 +6,12 @@ import (
 	"bufio"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 
-	treedb "github.com/snissn/gomap/TreeDB"
+	treedb "treedb.dev"
 )
 
 // SemanticDoc is written to semantic_docs.jsonl during BuildIndex so an
@@ -26,18 +27,25 @@ type SemanticDoc struct {
 // (before PackDir).
 //
 // vocabBin format:
-//   [4B magic "PVOC"][4B dims u32le][4B count u32le]
-//   repeated count times: [2B tokLen u16le][tok bytes][dims bytes int8]
+//
+//	[4B magic "PVOC"][4B dims u32le][4B count u32le]
+//	repeated count times: [2B tokLen u16le][tok bytes][dims bytes int8]
 //
 // docsBin format:
-//   [4B magic "PDOC"][4B dims u32le][4B count u32le]
-//   repeated count times: [4B docID u32le][dims bytes int8]
-func IngestPotionVectors(workDir, vocabBinPath, docsBinPath, modelName string) (*VectorMeta, error) {
+//
+//	[4B magic "PDOC"][4B dims u32le][4B count u32le]
+//	repeated count times: [4B docID u32le][dims bytes int8]
+func IngestPotionVectors(workDir, vocabBinPath, docsBinPath, modelName string) (out *VectorMeta, retErr error) {
 	db, err := OpenForBuild(workDir)
 	if err != nil {
 		return nil, fmt.Errorf("open treedb for vector ingest: %w", err)
 	}
-	defer func() { _ = db.Close() }()
+	defer func() {
+		if err := db.Close(); err != nil {
+			out = nil
+			retErr = errors.Join(retErr, fmt.Errorf("close vector store: %w", err))
+		}
+	}()
 
 	batch := db.NewBatch()
 	inBatch := 0
