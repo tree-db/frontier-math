@@ -18,9 +18,10 @@ contains a canonical TreeDB export. frontier.json carries domain statistics
 for scripts/render_skill_md.py. Deploy-web builds only app assets unless
 given a specific trusted index workflow run ID. It then checks the archived
 export and renders the skill using the accompanying domain manifest.
-Neither workflow writes a rolling release or changes Pages. The browser
-and native clients use /release/v1/manifest.json. Legacy clients keep
-/release/manifest.json. The previous experimental ?pack= URL override is
+Neither workflow writes a rolling release or changes Pages. The staged browser uses
+/release/v1/manifest.json. Pass that URL explicitly with --remote for
+native staging checks. The native default and public CLI examples stay on
+/release/manifest.json until the new endpoint is live. The previous experimental ?pack= URL override is
 retired. Use the CLI --pack option for an offline archive.
 
 ## Rehearsal

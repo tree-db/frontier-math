@@ -109,7 +109,7 @@ Install the binary once (`go install github.com/snissn/frontier-math/tools/treed
       "args": [
         "mcp",
         "--remote",
-        "https://math.treedb.dev/release/v1/manifest.json"
+        "https://math.treedb.dev/release/manifest.json"
       ]
     }
   }
@@ -122,17 +122,17 @@ Exposed MCP tools: `frontier_math_search`, `frontier_math_get_decl`, `frontier_m
 
 ```sh
 # Start the stdio MCP server directly over HTTP 206 Range streaming (defaults to math.treedb.dev)
-treedb-index mcp --remote https://math.treedb.dev/release/v1/manifest.json
+treedb-index mcp --remote https://math.treedb.dev/release/manifest.json
 
 # Query or inspect corpus stats without downloading the full release pack (--remote caches blocks locally)
-treedb-index stats --remote https://math.treedb.dev/release/v1/manifest.json
-treedb-index query --remote https://math.treedb.dev/release/v1/manifest.json --q "Prime Geodesic Theorem" --semantic --limit 10
-treedb-index author --remote https://math.treedb.dev/release/v1/manifest.json --norm "ikuya kaneko"
+treedb-index stats --remote https://math.treedb.dev/release/manifest.json
+treedb-index query --remote https://math.treedb.dev/release/manifest.json --q "Prime Geodesic Theorem" --semantic --limit 10
+treedb-index author --remote https://math.treedb.dev/release/manifest.json --norm "ikuya kaneko"
 ```
 
 ### Direct Static Object-Store, Manifest & WASM Assets
 
-- Live Manifest JSON: `https://math.treedb.dev/release/v1/manifest.json`
+- Live Manifest JSON: `https://math.treedb.dev/release/manifest.json`
 - B+Tree Metadata Pack (~500 KiB): `https://math.treedb.dev/release/formal-papers-meta.tar.gz`
 - Range-Served Value/Leaf Segments: `https://math.treedb.dev/release/segments/<path>` (enumerated in `manifest.json` under `remote_segments`)
 - SHA-256 Checksums: `https://math.treedb.dev/release/SHA256SUMS`

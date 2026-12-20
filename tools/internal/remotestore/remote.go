@@ -15,7 +15,7 @@ import (
 )
 
 // DefaultManifestURL is the currently published Frontier release pointer.
-const DefaultManifestURL = "https://math.treedb.dev/release/v1/manifest.json"
+const DefaultManifestURL = "https://math.treedb.dev/release/manifest.json"
 
 type OpenOptions struct {
 	ManifestURL string

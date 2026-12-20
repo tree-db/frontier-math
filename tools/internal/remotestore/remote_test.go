@@ -416,3 +416,10 @@ func TestOpenEngine_ManifestValidationErrors(t *testing.T) {
 		})
 	}
 }
+
+func TestDefaultManifestKeepsLiveEndpointDuringStaging(t *testing.T) {
+	const live = "https://math.treedb.dev/release/manifest.json"
+	if DefaultManifestURL != live {
+		t.Fatalf("staging must not move native clients to an unpublished URL: %s", DefaultManifestURL)
+	}
+}
