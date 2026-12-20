@@ -1,9 +1,16 @@
 # Atlas snapshot staging
 
-This branch has no deployment job. Keep it local until the TreeDB release
-owner qualifies a version. Pin that version in tools/go.mod, regenerate
-go.sum, and run with GOWORK=off. Build the CLI, the worker and the edge
-adapter from the same module. Run cloudflare/stage.sh before bundling.
+Staging uses the Go pseudo-version in tools/go.mod for TreeDB commit
+`de0e9a8ac9c8ec9d8f31d998cb11dd4dd5cd021a`. No release tag or local
+checkout is required. Run these checks from the repository root.
+
+```sh
+export GOWORK=off
+(cd tools && go mod download treedb.dev && go mod verify && go mod tidy -diff)
+sh cloudflare/stage.sh
+```
+
+Build the CLI, WASM worker and edge adapter from the same module.
 Do not hand-edit the generated remote_http.mjs.
 
 Build-index stages the site and an offline CLI pack. Its release/v1 directory
