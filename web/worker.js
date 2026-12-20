@@ -99,6 +99,8 @@ async function handle(req) {
   if (req.op === "cacheStatus") return status();
   if (req.op === "paper") req.id = req.paperId;
   const result = await call(req);
+  if (["evictSegment", "evictColdest", "clearValueLogCache"].includes(req.op))
+    return status();
   if (result?.rangeTelemetry?.misses)
     postMessage({ type: "cache_status", status: await status() });
   return result;
