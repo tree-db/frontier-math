@@ -2,11 +2,142 @@
 "use strict";
 
 (() => {
-  const STORE_NAME = "formal-papers-snapshots-v2";
-  const MANIFEST_URL = "./release/v1/manifest.json";
-  const GITHUB_REPO_URL = "https://github.com/tree-db/frontier-math";
-  const GITHUB_RELEASE_TAG_URL = `${GITHUB_REPO_URL}/releases/tag/treedb-index-latest`;
-  const GITHUB_RELEASE_API = "https://api.github.com/repos/tree-db/frontier-math/releases/tags/treedb-index-latest";
+  const DEFAULT_ATLAS_CONFIG = {
+    schemaVersion: 1,
+    id: "frontier-math",
+    storeName: "formal-papers-snapshots-v2",
+    branding: {
+      title: "Frontier Math Atlas \u2014 Powered by TreeDB WASM",
+      shortName: "Frontier Math",
+      ariaLabel: "Frontier Math Atlas home",
+      poweredBy: "TreeDB",
+      description: "Instant zero-server search across frontier AI lab formal-math papers & Lean 4 formalizations from Google DeepMind, OpenAI, Anthropic, and Axiom, powered by TreeDB WASM + OPFS."
+    },
+    urls: {
+      site: "https://math.treedb.dev",
+      parent: "https://treedb.dev",
+      repo: "https://github.com/tree-db/frontier-math",
+      releaseTag: "https://github.com/tree-db/frontier-math/releases/tag/treedb-index-latest",
+      releaseApi: "https://api.github.com/repos/tree-db/frontier-math/releases/tags/treedb-index-latest",
+      manifest: "./release/v1/manifest.json",
+      skill: "https://math.treedb.dev/SKILL.md"
+    },
+    facets: {
+      searchMode: "Search mode",
+      lab: "Source / Lab",
+      repo: "Repository",
+      corrections: "Formalization audit",
+      area: "Mathematical areas",
+      author: "Top authors",
+      kind: "Declaration kind",
+      sort: "Sort order"
+    },
+    plugins: ["lean-proof-graph"]
+  };
+
+  function mergeAtlasConfig(raw) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return DEFAULT_ATLAS_CONFIG;
+    return {
+      schemaVersion: typeof raw.schemaVersion === "number" ? raw.schemaVersion : DEFAULT_ATLAS_CONFIG.schemaVersion,
+      id: typeof raw.id === "string" && raw.id ? raw.id : DEFAULT_ATLAS_CONFIG.id,
+      storeName: typeof raw.storeName === "string" && raw.storeName ? raw.storeName : DEFAULT_ATLAS_CONFIG.storeName,
+      branding: Object.assign({}, DEFAULT_ATLAS_CONFIG.branding, raw.branding && typeof raw.branding === "object" && !Array.isArray(raw.branding) ? raw.branding : null),
+      urls: Object.assign({}, DEFAULT_ATLAS_CONFIG.urls, raw.urls && typeof raw.urls === "object" && !Array.isArray(raw.urls) ? raw.urls : null),
+      facets: Object.assign({}, DEFAULT_ATLAS_CONFIG.facets, raw.facets && typeof raw.facets === "object" && !Array.isArray(raw.facets) ? raw.facets : null),
+      plugins: Array.isArray(raw.plugins) ? raw.plugins.filter(p => typeof p === "string" && p) : DEFAULT_ATLAS_CONFIG.plugins.slice()
+    };
+  }
+
+  let atlasConfig = DEFAULT_ATLAS_CONFIG;
+
+  function resolveManifestUrl(manifestUrl = atlasConfig.urls.manifest, baseHref = window.location.href) {
+    return new URL(manifestUrl, baseHref).href;
+  }
+
+  function applyAtlasConfig(cfg) {
+    atlasConfig = mergeAtlasConfig(cfg);
+    if (typeof document === "undefined") return atlasConfig;
+
+    if (atlasConfig.branding.title) {
+      document.title = atlasConfig.branding.title;
+    }
+    const metaDesc = typeof document.querySelector === "function"
+      ? document.querySelector('meta[name="description"]')
+      : null;
+    if (metaDesc && atlasConfig.branding.description) {
+      metaDesc.setAttribute("content", atlasConfig.branding.description);
+    }
+
+    const brandReset = document.getElementById("brand-reset");
+    if (brandReset) {
+      if (atlasConfig.branding.shortName) brandReset.textContent = atlasConfig.branding.shortName;
+      if (atlasConfig.branding.ariaLabel) brandReset.setAttribute("aria-label", atlasConfig.branding.ariaLabel);
+    }
+
+    const headerReleaseLink = document.getElementById("header-release-link");
+    if (headerReleaseLink && atlasConfig.urls.releaseTag) {
+      headerReleaseLink.href = atlasConfig.urls.releaseTag;
+    }
+
+    if (atlasConfig.urls.skill) {
+      const skillLink = typeof document.querySelector === "function"
+        ? document.querySelector('a[href="./SKILL.md"]')
+        : null;
+      if (skillLink) {
+        skillLink.href = atlasConfig.urls.skill;
+      }
+      const copySkillBtn = document.getElementById("copy-skill-btn");
+      if (copySkillBtn && copySkillBtn.dataset) {
+        copySkillBtn.dataset.skillUrl = atlasConfig.urls.skill;
+      }
+    }
+
+    if (typeof document.querySelector === "function") {
+      const facetSelectors = [
+        ["#semantic-facet-group .facet-group-label", atlasConfig.facets.searchMode],
+        ["#lab-facet-group .facet-group-label", atlasConfig.facets.lab],
+        ["#repo-facet-group .facet-group-label", atlasConfig.facets.repo],
+        ["#corrections-facet-group .facet-group-label", atlasConfig.facets.corrections],
+        ["#author-facet-group .facet-group-label", atlasConfig.facets.author],
+        ['label[for="sort-select"]', atlasConfig.facets.sort],
+      ];
+      for (const [selector, label] of facetSelectors) {
+        if (!label) continue;
+        const el = document.querySelector(selector);
+        if (el) el.textContent = label;
+      }
+
+      const areaEl = document.getElementById("area-facets")?.closest?.(".facet-group")?.querySelector?.(".facet-group-label");
+      if (areaEl && atlasConfig.facets.area) areaEl.textContent = atlasConfig.facets.area;
+      const kindEl = document.getElementById("kind-facets")?.closest?.(".facet-group")?.querySelector?.(".facet-group-label");
+      if (kindEl && atlasConfig.facets.kind) kindEl.textContent = atlasConfig.facets.kind;
+    }
+
+    return atlasConfig;
+  }
+
+  async function loadAtlasConfig(url = "./atlas.config.json", { timeoutMs = 1500 } = {}) {
+    const controller = typeof AbortController === "function" ? new AbortController() : null;
+    const timer = controller && timeoutMs > 0 ? setTimeout(() => controller.abort(), timeoutMs) : null;
+    try {
+      const init = controller ? { cache: "no-cache", signal: controller.signal } : { cache: "no-cache" };
+      const resp = await fetch(url, init);
+      if (!resp || !resp.ok) return DEFAULT_ATLAS_CONFIG;
+      const data = await resp.json();
+      atlasConfig = mergeAtlasConfig(data);
+      return atlasConfig;
+    } catch (_) {
+      return DEFAULT_ATLAS_CONFIG;
+    } finally {
+      if (timer !== null) clearTimeout(timer);
+    }
+  }
+
+  if (typeof window !== "undefined") {
+    window.loadAtlasConfig = loadAtlasConfig;
+    window.applyAtlasConfig = applyAtlasConfig;
+    window.resolveManifestUrl = resolveManifestUrl;
+  }
   const PAGE_SIZE = 25;
   const SOURCE_CONTEXT_LINES = 25;
   const MAX_SOURCE_CACHE = 25;
@@ -958,7 +1089,7 @@
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 4000);
     try {
-      const resp = await fetch(GITHUB_RELEASE_API, {
+      const resp = await fetch(atlasConfig.urls.releaseApi, {
         headers: { Accept: "application/vnd.github+json" },
         signal: controller.signal
       });
@@ -993,8 +1124,8 @@
 
     const commit = manifest.commit_sha || "";
     dom.statCommit.textContent = shortSha(commit);
-    dom.statCommit.href = commit ? `${GITHUB_REPO_URL}/commit/${commit}` : GITHUB_REPO_URL;
-    dom.statRelease.href = state.releaseInfo?.html_url || GITHUB_RELEASE_TAG_URL;
+    dom.statCommit.href = commit ? `${atlasConfig.urls.repo}/commit/${commit}` : atlasConfig.urls.repo;
+    dom.statRelease.href = state.releaseInfo?.html_url || atlasConfig.urls.releaseTag;
 
     dom.hydrationPanel.hidden = true;
     dom.statTray.hidden = false;
@@ -1030,8 +1161,8 @@
     try {
       const hydrateRes = await rpc({
         op: "hydrate",
-        store: STORE_NAME,
-        manifestUrl: new URL(MANIFEST_URL, window.location.href).href,
+        store: atlasConfig.storeName,
+        manifestUrl: resolveManifestUrl(atlasConfig.urls.manifest, window.location.href),
         force, background
       });
       if (background && hydrateRes.snapshot === state.manifest?.snapshot_id) {
@@ -3013,7 +3144,7 @@
       ? hit.url
       : hit.file
         ? `https://github.com/${hit.repo || "google-deepmind/formal-papers"}/blob/${hit.repo ? "main" : commit}/${hit.file}${hit.line ? `#L${hit.line}` : ""}`
-        : GITHUB_REPO_URL;
+        : atlasConfig.urls.repo;
     dom.declRoomGithubLink.hidden = false;
     dom.declRoomGithubLink.href = ghUrl;
     dom.declRoomGithubLink.textContent = hit.kind === "manuscript" && /\.pdf$/i.test(ghUrl) ? "Open PDF \u2197" : "View on GitHub \u2197";
@@ -4086,7 +4217,7 @@
     closeOpfsInspector();
     state.rangeEvents = [];
     try {
-      await rpc({ op: "clearCache", store: STORE_NAME }).catch(() => {});
+      await rpc({ op: "clearCache", store: atlasConfig.storeName }).catch(() => {});
     } catch (_) {}
     await hydrateAndBoot({ force: true });
   });
@@ -4959,7 +5090,7 @@
   }
   if (dom.copySkillBtn) {
     dom.copySkillBtn.addEventListener("click", async () => {
-      const prompt = "Read https://math.treedb.dev/SKILL.md and use the Frontier Math TreeDB object-store index (3.77M+ Lean 4 theorems, 24k+ formalized papers, authors & corrections) for mathematical research.";
+      const prompt = `Read ${atlasConfig.urls.skill} and use the ${atlasConfig.branding.shortName} TreeDB object-store index (3.77M+ Lean 4 theorems, 24k+ formalized papers, authors & corrections) for mathematical research.`;
       try {
         await navigator.clipboard.writeText(prompt);
         dom.copySkillBtn.textContent = "Copied Skill Prompt \u2713";
@@ -5021,7 +5152,13 @@
     }
   });
 
+  async function startApp() {
+    const cfg = await loadAtlasConfig();
+    applyAtlasConfig(cfg);
+    await hydrateAndBoot({ force: false });
+  }
+
   syncWorkspaceNavActive();
   captureAppVersion();
-  hydrateAndBoot({ force: false });
+  startApp();
 })();
