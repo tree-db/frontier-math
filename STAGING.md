@@ -8,7 +8,8 @@ Cloudflare Workers Static Assets (`cloudflare/site`, staged without `release/`,
 `test/`, or `CNAME`) and serves canonical snapshot data from R2
 (`frontier-math-snapshots-prod`) under `/release/v1/*`. Automated `main`
 publishes run `scripts/stage_r2.py` followed by grace-window cleanup via
-`scripts/gc_r2.py` (protecting `cloudflare/legacy-protect-keys.json`).
+`scripts/gc_r2.py`. Legacy `/release/manifest.json` redirects `301` to
+`/release/v1/manifest.json`; other retired `/release/*` paths return `404`.
 
 ```sh
 export GOWORK=off
@@ -77,8 +78,6 @@ python3 -m venv .venv
 . .venv/bin/activate
 pip install boto3==1.45.5 'moto[s3]==5.2.7'
 python3 -B scripts/test_stage_r2.py
-python3 -B scripts/legacy_routes.py LEGACY A > expected.mjs
-cmp expected.mjs cloudflare/legacy.mjs
 npm install --no-save --no-package-lock miniflare@4.20260730.0 esbuild@0.28.2 playwright@1.66.1
 npx playwright install chromium
 cloudflare/stage.sh
