@@ -15,7 +15,7 @@
     "repo": "https://github.com/tree-db/frontier-math",
     "releaseTag": "https://github.com/tree-db/frontier-math/releases/tag/treedb-index-latest",
     "releaseApi": "https://api.github.com/repos/tree-db/frontier-math/releases/tags/treedb-index-latest",
-    "manifest": "/release/v1/manifest.json",
+    "manifest": "./release/v1/manifest.json",
     "skill": "https://math.treedb.dev/SKILL.md"
   },
   "facets": {

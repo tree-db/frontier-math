@@ -93,6 +93,7 @@ function loadAppForConfig(fetchImpl, { href = "https://math.treedb.dev/" } = {})
     return el;
   };
   const metaDesc = registerSelector('meta[name="description"]', makeElement("meta-desc"));
+  const skillLink = registerSelector('a[href="./SKILL.md"]', makeElement("skill-link"));
   const facetLabels = {
     searchMode: registerSelector("#semantic-facet-group .facet-group-label", makeElement("lbl-search-mode")),
     lab: registerSelector("#lab-facet-group .facet-group-label", makeElement("lbl-lab")),
@@ -214,6 +215,7 @@ function loadAppForConfig(fetchImpl, { href = "https://math.treedb.dev/" } = {})
     resolveManifestUrl: windowObj.resolveManifestUrl,
     documentObj,
     metaDesc,
+    skillLink,
     facetLabels,
     getEl,
     workerMessages,
@@ -237,7 +239,7 @@ test("atlas.config.json has valid schema and required frontier-math keys", () =>
   assert.equal(config.urls.repo, "https://github.com/tree-db/frontier-math");
   assert.equal(config.urls.releaseTag, "https://github.com/tree-db/frontier-math/releases/tag/treedb-index-latest");
   assert.equal(config.urls.releaseApi, "https://api.github.com/repos/tree-db/frontier-math/releases/tags/treedb-index-latest");
-  assert.equal(config.urls.manifest, "/release/v1/manifest.json");
+  assert.equal(config.urls.manifest, "./release/v1/manifest.json");
   assert.equal(config.urls.skill, "https://math.treedb.dev/SKILL.md");
 
   assert.ok(config.facets && typeof config.facets === "object");
@@ -296,6 +298,7 @@ test("startup awaits atlas.config.json and applies branding, facets, store, and 
       releaseTag: "https://github.com/example/bio-atlas/releases/tag/latest",
       releaseApi: "https://api.github.com/repos/example/bio-atlas/releases/tags/latest",
       manifest: "./data/manifest.json",
+      skill: "https://example.com/bio/SKILL.md",
     },
     facets: {
       searchMode: "Mode",
@@ -328,6 +331,8 @@ test("startup awaits atlas.config.json and applies branding, facets, store, and 
   assert.equal(env.getEl("brand-reset").textContent, "Bio Atlas");
   assert.equal(env.getEl("brand-reset").getAttribute("aria-label"), "Bio Atlas home");
   assert.equal(env.getEl("header-release-link").href, "https://github.com/example/bio-atlas/releases/tag/latest");
+  assert.equal(env.skillLink.href, "https://example.com/bio/SKILL.md");
+  assert.equal(env.getEl("copy-skill-btn").dataset.skillUrl, "https://example.com/bio/SKILL.md");
 
   assert.equal(env.facetLabels.searchMode.textContent, "Mode");
   assert.equal(env.facetLabels.lab.textContent, "Institute");
@@ -350,7 +355,7 @@ test("resolveManifestUrl preserves relative default for subdirectory deployments
     "https://example.com/atlas/release/v1/manifest.json"
   );
   assert.equal(
-    resolveManifestUrl(config.urls.manifest, "https://example.com/atlas/"),
+    resolveManifestUrl("/release/v1/manifest.json", "https://example.com/atlas/"),
     "https://example.com/release/v1/manifest.json"
   );
 });

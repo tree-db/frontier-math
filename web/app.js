@@ -79,6 +79,19 @@
       headerReleaseLink.href = atlasConfig.urls.releaseTag;
     }
 
+    if (atlasConfig.urls.skill) {
+      const skillLink = typeof document.querySelector === "function"
+        ? document.querySelector('a[href="./SKILL.md"]')
+        : null;
+      if (skillLink) {
+        skillLink.href = atlasConfig.urls.skill;
+      }
+      const copySkillBtn = document.getElementById("copy-skill-btn");
+      if (copySkillBtn && copySkillBtn.dataset) {
+        copySkillBtn.dataset.skillUrl = atlasConfig.urls.skill;
+      }
+    }
+
     if (typeof document.querySelector === "function") {
       const facetSelectors = [
         ["#semantic-facet-group .facet-group-label", atlasConfig.facets.searchMode],
@@ -5077,7 +5090,7 @@
   }
   if (dom.copySkillBtn) {
     dom.copySkillBtn.addEventListener("click", async () => {
-      const prompt = "Read https://math.treedb.dev/SKILL.md and use the Frontier Math TreeDB object-store index (3.77M+ Lean 4 theorems, 24k+ formalized papers, authors & corrections) for mathematical research.";
+      const prompt = `Read ${atlasConfig.urls.skill} and use the ${atlasConfig.branding.shortName} TreeDB object-store index (3.77M+ Lean 4 theorems, 24k+ formalized papers, authors & corrections) for mathematical research.`;
       try {
         await navigator.clipboard.writeText(prompt);
         dom.copySkillBtn.textContent = "Copied Skill Prompt \u2713";
