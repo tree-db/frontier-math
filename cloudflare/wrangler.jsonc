@@ -12,7 +12,7 @@
   "r2_buckets": [
     {
       "binding": "SNAPSHOTS",
-      "bucket_name": "frontier-math-snapshots-staging"
+      "bucket_name": "frontier-math-snapshots-prod"
     }
   ]
 }
