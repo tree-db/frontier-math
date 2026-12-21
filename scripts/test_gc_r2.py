@@ -175,14 +175,12 @@ class GcR2Tests(unittest.TestCase):
         plan = gc(self.s3, PROD_BUCKET, grace_days=7, apply=True, now=self.now)
         self.assertEqual(plan["kept_snapshots"], ["SNAPA", "SNAPB", "SNAPC"])
         self.assertEqual(plan["dropped_snapshots"], ["SNAPD"])
-        self.assertEqual(len(deleted_order), 2)
-        self.assertEqual(
-            deleted_order[0],
-            ["snapshots/SNAPD/manifest.json", "snapshots/SNAPD/meta.tar.zst"],
-        )
-        self.assertEqual(deleted_order[1], sorted(old_objs.keys()))
+        self.assertEqual(len(deleted_order), 3)
+        self.assertEqual(deleted_order[0], ["snapshots/SNAPD/meta.tar.zst"])
+        self.assertEqual(deleted_order[1], ["snapshots/SNAPD/manifest.json"])
+        self.assertEqual(deleted_order[2], sorted(old_objs.keys()))
         remaining = self.list_keys()
-        for key in deleted_order[0] + deleted_order[1]:
+        for key in deleted_order[0] + deleted_order[1] + deleted_order[2]:
             self.assertNotIn(key, remaining)
 
     def test_3_unreferenced_young_object_kept_for_inflight_safety(self):
@@ -598,6 +596,22 @@ class GcR2Tests(unittest.TestCase):
         self.assertEqual(self.list_keys(), before)
         self.assertIn("snapshots/SNAPB/manifest.json", self.list_keys())
 
+        # Retry publish on the already-active SNAPC to reconcile pending_previous.
+        with tempfile.TemporaryDirectory() as tmp:
+            root_c = Path(tmp) / "C"
+            fixture(root_c, "SNAPC")
+            publish(self.s3, root_c, "SNAPC", 8000, True, bucket=PROD_BUCKET)
+        reconciled_doc = json.loads(
+            self.s3.get_object(Bucket=PROD_BUCKET, Key=PREVIOUS_POINTER)["Body"].read()
+        )
+        self.assertEqual(reconciled_doc, {"snapshot_id": "SNAPB"})
+
+        # Ordinary GC now succeeds and pins recovered SNAPB (while allowing aged SNAPA to drop).
+        plan = gc(self.s3, PROD_BUCKET, grace_days=7, apply=True, now=self.now)
+        self.assertIn("SNAPB", plan["kept_snapshots"])
+        self.assertIn("SNAPC", plan["kept_snapshots"])
+        self.assertIn("snapshots/SNAPB/manifest.json", self.list_keys())
+
     def test_14_previous_pointer_missing_manifest_fails_closed(self):
         old_time = self.now - timedelta(days=20)
         mid_time = self.now - timedelta(days=10)
@@ -628,6 +642,88 @@ class GcR2Tests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "missing snapshot MISSING"):
             gc(self.s3, PROD_BUCKET, grace_days=7, apply=True, now=self.now)
         self.assertEqual(self.list_keys(), before)
+
+    def test_15_previous_id_override_preserves_persisted_previous_pointer(self):
+        old_time = self.now - timedelta(days=20)
+        mid_time = self.now - timedelta(days=10)
+        new_time = self.now - timedelta(days=1)
+        self.put_snapshot(
+            "SNAPA", [("value-l0-1.log", b"a-data")],
+            created_at_utc=old_time.isoformat().replace("+00:00", "Z"),
+            last_modified=old_time,
+        )
+        self.put_snapshot(
+            "SNAPB", [("value-l0-1.log", b"b-data")],
+            created_at_utc=mid_time.isoformat().replace("+00:00", "Z"),
+            last_modified=mid_time,
+        )
+        self.put_snapshot(
+            "SNAPC", [("value-l0-1.log", b"c-data")],
+            created_at_utc=new_time.isoformat().replace("+00:00", "Z"),
+            last_modified=new_time,
+            make_active=True,
+        )
+        self.s3.put_object(
+            Bucket=PROD_BUCKET, Key=PREVIOUS_POINTER,
+            Body=json.dumps({"snapshot_id": "SNAPA"}).encode(),
+        )
+        _wrap_last_modified(self.s3, self.times, self.now)
+
+        # Explicit --previous-id SNAPB must NOT delete SNAPA named by previous_snapshot.json.
+        plan = gc(self.s3, PROD_BUCKET, grace_days=7, previous_id="SNAPB", apply=True, now=self.now)
+        self.assertIn("SNAPA", plan["kept_snapshots"])
+        self.assertIn("SNAPB", plan["kept_snapshots"])
+        self.assertIn("snapshots/SNAPA/manifest.json", self.list_keys())
+
+        # Subsequent normal GC without override must succeed cleanly.
+        plan2 = gc(self.s3, PROD_BUCKET, grace_days=7, apply=True, now=self.now)
+        self.assertIn("SNAPA", plan2["kept_snapshots"])
+        self.assertIn("SNAPC", plan2["kept_snapshots"])
+
+    def test_16_phase1_deletes_non_manifest_before_manifest_on_partial_failure(self):
+        old_time = self.now - timedelta(days=20)
+        mid_time = self.now - timedelta(days=10)
+        new_time = self.now - timedelta(days=1)
+        self.put_snapshot(
+            "OLD", [("value-l0-1.log", b"old-data")],
+            created_at_utc=old_time.isoformat().replace("+00:00", "Z"),
+            last_modified=old_time,
+        )
+        self.put_snapshot(
+            "PREV", [("value-l0-1.log", b"prev-data")],
+            created_at_utc=mid_time.isoformat().replace("+00:00", "Z"),
+            last_modified=mid_time,
+        )
+        self.put_snapshot(
+            "ACTIVE", [("value-l0-1.log", b"active-data")],
+            created_at_utc=new_time.isoformat().replace("+00:00", "Z"),
+            last_modified=new_time,
+            make_active=True,
+        )
+        _wrap_last_modified(self.s3, self.times, self.now)
+
+        real_delete = self.s3.delete_objects
+        calls = {"count": 0}
+
+        def fail_on_manifest(**kwargs):
+            calls["count"] += 1
+            keys = [obj["Key"] for obj in kwargs["Delete"]["Objects"]]
+            if keys == ["snapshots/OLD/manifest.json"] and calls["count"] == 2:
+                return {"Errors": [{"Key": keys[0], "Code": "InternalError", "Message": "transient"}]}
+            return real_delete(**kwargs)
+
+        self.s3.delete_objects = fail_on_manifest
+        with self.assertRaisesRegex(RuntimeError, "failed to delete"):
+            gc(self.s3, PROD_BUCKET, grace_days=7, apply=True, now=self.now)
+        self.s3.delete_objects = real_delete
+
+        # meta.tar.zst is gone, manifest.json remains so retry cleans it up without stranding metadata.
+        remaining = self.list_keys()
+        self.assertNotIn("snapshots/OLD/meta.tar.zst", remaining)
+        self.assertIn("snapshots/OLD/manifest.json", remaining)
+
+        gc(self.s3, PROD_BUCKET, grace_days=7, apply=True, now=self.now)
+        self.assertNotIn("snapshots/OLD/manifest.json", self.list_keys())
 
 
 if __name__ == "__main__":

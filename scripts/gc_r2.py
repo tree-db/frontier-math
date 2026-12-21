@@ -219,6 +219,7 @@ def gc(client, bucket, grace_days=7, max_bytes=None, protect_keys=None, apply=Fa
 
     prev_pointer_etag, prev_pointer_raw = _read_optional_pointer(client, bucket, PREVIOUS_POINTER)
     prev_pointer_id = None
+    pending_prev_id = None
     if prev_pointer_raw is not None:
         try:
             prev_doc = json.loads(prev_pointer_raw)
@@ -226,10 +227,15 @@ def gc(client, bucket, grace_days=7, max_bytes=None, protect_keys=None, apply=Fa
             raise ValueError(f"corrupt previous pointer {PREVIOUS_POINTER}") from exc
         if not isinstance(prev_doc, dict):
             raise ValueError(f"invalid previous pointer {PREVIOUS_POINTER}")
-        if "pending_previous" in prev_doc and previous_id is None:
-            raise ValueError(
-                f"incomplete publication transition: pending_previous present in {PREVIOUS_POINTER}"
-            )
+        if "pending_previous" in prev_doc:
+            pending_candidate = prev_doc["pending_previous"]
+            if not isinstance(pending_candidate, str) or not SNAPSHOT_ID_RE.fullmatch(pending_candidate):
+                raise ValueError(f"invalid pending_previous in {PREVIOUS_POINTER}")
+            pending_prev_id = pending_candidate
+            if previous_id is None:
+                raise ValueError(
+                    f"incomplete publication transition: pending_previous present in {PREVIOUS_POINTER}"
+                )
         if "snapshot_id" in prev_doc:
             candidate = prev_doc["snapshot_id"]
             if not isinstance(candidate, str) or not SNAPSHOT_ID_RE.fullmatch(candidate):
@@ -304,6 +310,10 @@ def gc(client, bucket, grace_days=7, max_bytes=None, protect_keys=None, apply=Fa
     pinned_ids = {active_id}
     if resolved_previous_id is not None:
         pinned_ids.add(resolved_previous_id)
+    if prev_pointer_id is not None and prev_pointer_id in snapshots:
+        pinned_ids.add(prev_pointer_id)
+    if pending_prev_id is not None and pending_prev_id in snapshots:
+        pinned_ids.add(pending_prev_id)
 
     keep_set = set(pinned_ids)
     for sid in ordered_ids:
@@ -371,7 +381,16 @@ def gc(client, bucket, grace_days=7, max_bytes=None, protect_keys=None, apply=Fa
         )
 
     if delete_snapshot_keys:
-        _delete_keys(client, bucket, delete_snapshot_keys, pre_batch_check=_recheck)
+        delete_snapshot_other_keys = [
+            key for key in delete_snapshot_keys if not SNAPSHOT_MANIFEST_RE.fullmatch(key)
+        ]
+        delete_snapshot_manifest_keys = [
+            key for key in delete_snapshot_keys if SNAPSHOT_MANIFEST_RE.fullmatch(key)
+        ]
+        if delete_snapshot_other_keys:
+            _delete_keys(client, bucket, delete_snapshot_other_keys, pre_batch_check=_recheck)
+        if delete_snapshot_manifest_keys:
+            _delete_keys(client, bucket, delete_snapshot_manifest_keys, pre_batch_check=_recheck)
     if delete_object_keys:
         _delete_keys(client, bucket, delete_object_keys, pre_batch_check=_recheck)
     return summary
