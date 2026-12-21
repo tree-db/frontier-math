@@ -171,7 +171,13 @@ func validateURLTemplate(tmpl string) error {
 	for {
 		start := strings.IndexByte(rest, '{')
 		if start < 0 {
+			if strings.ContainsRune(rest, '}') {
+				return fmt.Errorf("atlas config: url_template %q has unmatched '}'", tmpl)
+			}
 			break
+		}
+		if strings.ContainsRune(rest[:start], '}') {
+			return fmt.Errorf("atlas config: url_template %q has unmatched '}'", tmpl)
 		}
 		end := strings.IndexByte(rest[start:], '}')
 		if end < 0 {
@@ -184,14 +190,11 @@ func validateURLTemplate(tmpl string) error {
 		hasPlaceholder = true
 		rest = rest[start+end+1:]
 	}
-	if strings.ContainsRune(rest, '}') {
-		return fmt.Errorf("atlas config: url_template %q has unmatched '}'", tmpl)
-	}
 	if !hasPlaceholder {
 		return fmt.Errorf("atlas config: url_template %q must contain {id} or {slug}", tmpl)
 	}
 	sample := strings.NewReplacer("{id}", "sample", "{slug}", "sample").Replace(tmpl)
-	if strings.HasPrefix(sample, "/") {
+	if strings.HasPrefix(sample, "/") && !strings.HasPrefix(sample, "//") {
 		return nil
 	}
 	if err := validateOptionalHTTPURL(sample, "url_template"); err != nil {

@@ -81,6 +81,9 @@ func RenderURL(tmpl string, doc Document) string {
 	if slug == "" {
 		slug = Slugify(doc.Title)
 	}
+	if slug == "" {
+		slug = doc.ID
+	}
 	var b strings.Builder
 	b.Grow(len(tmpl) + len(doc.ID) + len(slug))
 	inQuery := false

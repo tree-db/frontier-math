@@ -127,6 +127,16 @@ func TestParseConfigStrictErrors(t *testing.T) {
 			want: "unmatched '}'",
 		},
 		{
+			name: "url template unmatched close brace before placeholder",
+			raw:  `{"id":"demo","name":"Demo","url_template":"https://example.com/}/{id}"}`,
+			want: "unmatched '}'",
+		},
+		{
+			name: "url template network path reference",
+			raw:  `{"id":"demo","name":"Demo","url_template":"//evil.example/{id}"}`,
+			want: "absolute http(s) URL or root-relative path",
+		},
+		{
 			name: "duplicate facet id",
 			raw:  `{"id":"demo","name":"Demo","facets":[{"id":"kind","label":"Kind"},{"id":"kind","label":"Kind 2"}]}`,
 			want: "duplicate facet id",
@@ -182,6 +192,10 @@ func TestSlugifyAndRenderURL(t *testing.T) {
 	docPunct := Document{ID: "---", Title: "Hello World"}
 	if got := RenderURL("/doc/{slug}", docPunct); got != "/doc/hello-world" {
 		t.Fatalf("RenderURL fallback slug got %q", got)
+	}
+	docNonASCII := Document{ID: "§日本語", Title: "日本語"}
+	if got := RenderURL("/doc/{slug}", docNonASCII); got != "/doc/%C2%A7%E6%97%A5%E6%9C%AC%E8%AA%9E" {
+		t.Fatalf("RenderURL non-ASCII fallback slug got %q, want %q", got, "/doc/%C2%A7%E6%97%A5%E6%9C%AC%E8%AA%9E")
 	}
 
 	// Component-aware escaping for reserved URL characters.
