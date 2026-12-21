@@ -2,8 +2,11 @@ from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 from pathlib import Path
+import sys
 import tempfile
 import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import boto3
 from moto import mock_aws
@@ -941,6 +944,40 @@ class GcR2Tests(unittest.TestCase):
         self.assertNotIn("snapshots/SNAPB/manifest.json", remaining)
         for key in b_objs:
             self.assertNotIn(key, remaining)
+
+    def test_22_pre_pr_bucket_pre_flip_failure_deletes_previous_pointer(self):
+        # Pre-PR bucket: SNAPA and SNAPB exist, SNAPB is active, previous_snapshot.json is absent.
+        with tempfile.TemporaryDirectory() as tmp:
+            root_a, root_b, root_c = Path(tmp) / "A", Path(tmp) / "B", Path(tmp) / "C"
+            fixture(root_a, "SNAPA")
+            fixture(root_b, "SNAPB")
+            fixture(root_c, "SNAPC")
+            publish(self.s3, root_a, "empty", 8000, True, bucket=PROD_BUCKET)
+            publish(self.s3, root_b, "SNAPA", 8000, True, bucket=PROD_BUCKET)
+            self.s3.delete_object(Bucket=PROD_BUCKET, Key=PREVIOUS_POINTER)
+            self.assertNotIn(PREVIOUS_POINTER, self.list_keys())
+
+            real_put = self.s3.put_object
+
+            def fail_pointer(**kwargs):
+                if kwargs["Key"] == POINTER:
+                    raise RuntimeError("pre-flip failure")
+                return real_put(**kwargs)
+
+            self.s3.put_object = fail_pointer
+            with self.assertRaisesRegex(RuntimeError, "pre-flip"):
+                publish(self.s3, root_c, "SNAPB", 8000, True, bucket=PROD_BUCKET)
+            self.s3.put_object = real_put
+
+            # Pending doc must omit snapshot_id (unknown prior history, NOT explicit null).
+            pending_doc = json.loads(
+                self.s3.get_object(Bucket=PROD_BUCKET, Key=PREVIOUS_POINTER)["Body"].read()
+            )
+            self.assertEqual(pending_doc, {"pending_previous": "SNAPB"})
+
+            # Retrying active SNAPB must delete previous_snapshot.json (returning to unknown state).
+            publish(self.s3, root_b, "SNAPB", 8000, True, bucket=PROD_BUCKET)
+            self.assertNotIn(PREVIOUS_POINTER, self.list_keys())
 
 
 if __name__ == "__main__":

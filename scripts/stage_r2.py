@@ -19,37 +19,48 @@ PREVIOUS_POINTER = "previous_snapshot.json"
 LIMIT = 8_000_000_000
 
 
+_MISSING = object()
+
+
 def _resolve_prior_id(prior_doc, current):
-    """Resolve prior snapshot_id from previous_snapshot.json against active current."""
+    """Resolve prior snapshot_id from previous_snapshot.json against active current.
+
+    Returns a snapshot ID string, explicit None (no previous snapshot), or
+    _MISSING when prior history is unknown (key absent).
+    """
     if not isinstance(prior_doc, dict):
-        return None
+        return _MISSING
     pending_prev = prior_doc.get("pending_previous")
     if isinstance(pending_prev, str):
         if pending_prev != current:
             return pending_prev
-        if isinstance(prior_doc.get("snapshot_id"), str):
-            return prior_doc["snapshot_id"]
-        return None
-    if isinstance(prior_doc.get("snapshot_id"), str):
-        return prior_doc["snapshot_id"]
-    return None
+        if "snapshot_id" in prior_doc:
+            value = prior_doc["snapshot_id"]
+            if value is None or isinstance(value, str):
+                return value
+        return _MISSING
+    if "snapshot_id" in prior_doc:
+        value = prior_doc["snapshot_id"]
+        if value is None or isinstance(value, str):
+            return value
+    return _MISSING
 
 
 def _reconcile_pending(client, bucket, current, existing):
     """Clear any stale pending_previous in previous_snapshot.json against current."""
     if PREVIOUS_POINTER not in existing:
-        return None
+        return _MISSING
     prior_obj = client.get_object(Bucket=bucket, Key=PREVIOUS_POINTER)
     prior_doc = json.loads(prior_obj["Body"].read())
     resolved = _resolve_prior_id(prior_doc, current)
     if isinstance(prior_doc, dict) and isinstance(prior_doc.get("pending_previous"), str):
-        if resolved is not None:
-            reconciled = json.dumps({"snapshot_id": resolved}).encode()
+        if resolved is _MISSING:
+            client.delete_object(Bucket=bucket, Key=PREVIOUS_POINTER)
         else:
-            reconciled = json.dumps({"snapshot_id": None}).encode()
-        client.put_object(Bucket=bucket, Key=PREVIOUS_POINTER, Body=reconciled,
-                          ContentType="application/json", CacheControl="no-cache",
-                          IfMatch=prior_obj["ETag"])
+            reconciled = json.dumps({"snapshot_id": resolved}).encode()
+            client.put_object(Bucket=bucket, Key=PREVIOUS_POINTER, Body=reconciled,
+                              ContentType="application/json", CacheControl="no-cache",
+                              IfMatch=prior_obj["ETag"])
     return resolved
 
 
@@ -91,7 +102,7 @@ def publish(client, root, expected, budget, apply=False, bucket=BUCKET, limit=LI
         if PREVIOUS_POINTER in existing:
             prior = json.loads(client.get_object(Bucket=bucket, Key=PREVIOUS_POINTER)["Body"].read())
             resolved_prior = _resolve_prior_id(prior, current)
-            if resolved_prior is not None:
+            if resolved_prior is not _MISSING:
                 pending_doc["snapshot_id"] = resolved_prior
         pending_raw = json.dumps(pending_doc).encode()
     planned = {**existing, **{k: v[0] for k, v in entries.items()}, POINTER: len(raw)}
