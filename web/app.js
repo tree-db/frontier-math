@@ -2,11 +2,75 @@
 "use strict";
 
 (() => {
-  const STORE_NAME = "formal-papers-snapshots-v2";
-  const MANIFEST_URL = "./release/v1/manifest.json";
-  const GITHUB_REPO_URL = "https://github.com/tree-db/frontier-math";
-  const GITHUB_RELEASE_TAG_URL = `${GITHUB_REPO_URL}/releases/tag/treedb-index-latest`;
-  const GITHUB_RELEASE_API = "https://api.github.com/repos/tree-db/frontier-math/releases/tags/treedb-index-latest";
+  const DEFAULT_ATLAS_CONFIG = {
+    schemaVersion: 1,
+    id: "frontier-math",
+    storeName: "formal-papers-snapshots-v2",
+    branding: {
+      title: "Frontier Math Atlas \u2014 Powered by TreeDB WASM",
+      shortName: "Frontier Math",
+      ariaLabel: "Frontier Math Atlas home",
+      poweredBy: "TreeDB",
+      description: "Instant zero-server search across frontier AI lab formal-math papers & Lean 4 formalizations from Google DeepMind, OpenAI, Anthropic, and Axiom, powered by TreeDB WASM + OPFS."
+    },
+    urls: {
+      site: "https://math.treedb.dev",
+      parent: "https://treedb.dev",
+      repo: "https://github.com/tree-db/frontier-math",
+      releaseTag: "https://github.com/tree-db/frontier-math/releases/tag/treedb-index-latest",
+      releaseApi: "https://api.github.com/repos/tree-db/frontier-math/releases/tags/treedb-index-latest",
+      manifest: "/release/v1/manifest.json",
+      skill: "https://math.treedb.dev/SKILL.md"
+    },
+    facets: {
+      searchMode: "Search mode",
+      lab: "Source / Lab",
+      repo: "Repository",
+      corrections: "Formalization audit",
+      area: "Mathematical areas",
+      author: "Top authors",
+      kind: "Declaration kind",
+      sort: "Sort order"
+    },
+    plugins: ["lean-proof-graph"]
+  };
+
+  function mergeAtlasConfig(raw) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return DEFAULT_ATLAS_CONFIG;
+    return {
+      schemaVersion: typeof raw.schemaVersion === "number" ? raw.schemaVersion : DEFAULT_ATLAS_CONFIG.schemaVersion,
+      id: typeof raw.id === "string" && raw.id ? raw.id : DEFAULT_ATLAS_CONFIG.id,
+      storeName: typeof raw.storeName === "string" && raw.storeName ? raw.storeName : DEFAULT_ATLAS_CONFIG.storeName,
+      branding: Object.assign({}, DEFAULT_ATLAS_CONFIG.branding, raw.branding && typeof raw.branding === "object" && !Array.isArray(raw.branding) ? raw.branding : null),
+      urls: Object.assign({}, DEFAULT_ATLAS_CONFIG.urls, raw.urls && typeof raw.urls === "object" && !Array.isArray(raw.urls) ? raw.urls : null),
+      facets: Object.assign({}, DEFAULT_ATLAS_CONFIG.facets, raw.facets && typeof raw.facets === "object" && !Array.isArray(raw.facets) ? raw.facets : null),
+      plugins: Array.isArray(raw.plugins) ? raw.plugins.filter(p => typeof p === "string" && p) : DEFAULT_ATLAS_CONFIG.plugins.slice()
+    };
+  }
+
+  let atlasConfig = DEFAULT_ATLAS_CONFIG;
+
+  async function loadAtlasConfig(url = "./atlas.config.json") {
+    try {
+      const resp = await fetch(url, { cache: "no-cache" });
+      if (!resp || !resp.ok) return DEFAULT_ATLAS_CONFIG;
+      const data = await resp.json();
+      atlasConfig = mergeAtlasConfig(data);
+      return atlasConfig;
+    } catch (_) {
+      return DEFAULT_ATLAS_CONFIG;
+    }
+  }
+
+  if (typeof window !== "undefined") {
+    window.loadAtlasConfig = loadAtlasConfig;
+  }
+
+  const STORE_NAME = DEFAULT_ATLAS_CONFIG.storeName;
+  const MANIFEST_URL = DEFAULT_ATLAS_CONFIG.urls.manifest;
+  const GITHUB_REPO_URL = DEFAULT_ATLAS_CONFIG.urls.repo;
+  const GITHUB_RELEASE_TAG_URL = DEFAULT_ATLAS_CONFIG.urls.releaseTag;
+  const GITHUB_RELEASE_API = DEFAULT_ATLAS_CONFIG.urls.releaseApi;
   const PAGE_SIZE = 25;
   const SOURCE_CONTEXT_LINES = 25;
   const MAX_SOURCE_CACHE = 25;
@@ -5022,6 +5086,7 @@
   });
 
   syncWorkspaceNavActive();
+  loadAtlasConfig();
   captureAppVersion();
   hydrateAndBoot({ force: false });
 })();

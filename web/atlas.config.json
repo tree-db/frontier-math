@@ -1,0 +1,32 @@
+{
+  "schemaVersion": 1,
+  "id": "frontier-math",
+  "storeName": "formal-papers-snapshots-v2",
+  "branding": {
+    "title": "Frontier Math Atlas — Powered by TreeDB WASM",
+    "shortName": "Frontier Math",
+    "ariaLabel": "Frontier Math Atlas home",
+    "poweredBy": "TreeDB",
+    "description": "Instant zero-server search across frontier AI lab formal-math papers & Lean 4 formalizations from Google DeepMind, OpenAI, Anthropic, and Axiom, powered by TreeDB WASM + OPFS."
+  },
+  "urls": {
+    "site": "https://math.treedb.dev",
+    "parent": "https://treedb.dev",
+    "repo": "https://github.com/tree-db/frontier-math",
+    "releaseTag": "https://github.com/tree-db/frontier-math/releases/tag/treedb-index-latest",
+    "releaseApi": "https://api.github.com/repos/tree-db/frontier-math/releases/tags/treedb-index-latest",
+    "manifest": "/release/v1/manifest.json",
+    "skill": "https://math.treedb.dev/SKILL.md"
+  },
+  "facets": {
+    "searchMode": "Search mode",
+    "lab": "Source / Lab",
+    "repo": "Repository",
+    "corrections": "Formalization audit",
+    "area": "Mathematical areas",
+    "author": "Top authors",
+    "kind": "Declaration kind",
+    "sort": "Sort order"
+  },
+  "plugins": ["lean-proof-graph"]
+}
