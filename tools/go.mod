@@ -2,7 +2,7 @@ module github.com/snissn/frontier-math/tools
 
 go 1.26.0
 
-require treedb.dev v0.1.24-0.20261219203433-de0e9a8ac9c8
+require treedb.dev v0.1.24
 
 require (
 	github.com/andybalholm/brotli v1.3.0 // indirect
