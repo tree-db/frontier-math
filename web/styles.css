@@ -1346,7 +1346,7 @@ a {
   overflow-x: auto;
   max-height: 360px;
   overflow-y: auto;
-  touch-action: pan-x pan-y;
+  touch-action: pan-x pan-y pinch-zoom;
   -webkit-overflow-scrolling: touch;
   overscroll-behavior-y: auto;
 }
@@ -3529,7 +3529,7 @@ html, body {
   max-height: min(620px, 72vh);
   max-height: min(620px, 72dvh);
   overflow: auto;
-  touch-action: pan-x pan-y;
+  touch-action: pan-x pan-y pinch-zoom;
   -webkit-overflow-scrolling: touch;
   overscroll-behavior-y: auto;
   padding: 12px;

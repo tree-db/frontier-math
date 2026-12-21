@@ -634,6 +634,9 @@
       curY += rh + GAP_Y;
     });
 
+    if (typeof containerEl._bpCloseFullscreen === "function") {
+      containerEl._bpCloseFullscreen();
+    }
     containerEl.textContent = "";
     containerEl.classList.remove("bp-container--fullscreen");
 
@@ -994,7 +997,9 @@
       isFullscreen = typeof nextState === "boolean" ? nextState : !isFullscreen;
       containerEl.classList.toggle("bp-container--fullscreen", isFullscreen);
       expandBtn.textContent = isFullscreen ? "Close Fullscreen" : "Expand";
-      document.body.style.overflow = isFullscreen ? "hidden" : "";
+      const opfsModal = document.getElementById("opfs-modal");
+      const opfsOpen = Boolean(opfsModal && !opfsModal.hidden);
+      document.body.style.overflow = (isFullscreen || opfsOpen) ? "hidden" : "";
     };
     containerEl._bpCloseFullscreen = () => {
       if (isFullscreen) toggleFullscreen(false);
