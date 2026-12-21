@@ -9,6 +9,13 @@
       "custom_domain": true
     }
   ],
+  "assets": {
+    "directory": "./site",
+    "binding": "ASSETS",
+    "html_handling": "auto-trailing-slash",
+    "not_found_handling": "none",
+    "run_worker_first": ["/release", "/release/*"]
+  },
   "r2_buckets": [
     {
       "binding": "SNAPSHOTS",
