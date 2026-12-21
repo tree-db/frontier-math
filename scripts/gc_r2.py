@@ -225,6 +225,7 @@ def gc(client, bucket, grace_days=7, max_bytes=None, protect_keys=None, apply=Fa
 
     prev_pointer_etag, prev_pointer_raw = _read_optional_pointer(client, bucket, PREVIOUS_POINTER)
     prev_pointer_id = None
+    prev_pointer_explicit_none = False
     pending_prev_id = None
     if prev_pointer_raw is not None:
         try:
@@ -244,9 +245,12 @@ def gc(client, bucket, grace_days=7, max_bytes=None, protect_keys=None, apply=Fa
                 )
         if "snapshot_id" in prev_doc:
             candidate = prev_doc["snapshot_id"]
-            if not isinstance(candidate, str) or not SNAPSHOT_ID_RE.fullmatch(candidate):
+            if candidate is None:
+                prev_pointer_explicit_none = True
+            elif not isinstance(candidate, str) or not SNAPSHOT_ID_RE.fullmatch(candidate):
                 raise ValueError(f"invalid snapshot_id in {PREVIOUS_POINTER}")
-            prev_pointer_id = candidate
+            else:
+                prev_pointer_id = candidate
         elif previous_id is None:
             raise ValueError(f"missing snapshot_id in {PREVIOUS_POINTER}")
 
@@ -300,6 +304,8 @@ def gc(client, bucket, grace_days=7, max_bytes=None, protect_keys=None, apply=Fa
         if previous_id not in snapshots:
             raise ValueError(f"--previous-id {previous_id} missing from snapshots/")
         resolved_previous_id = previous_id
+    elif prev_pointer_explicit_none:
+        resolved_previous_id = None
     elif prev_pointer_id is not None:
         if prev_pointer_id == active_id:
             raise ValueError(
@@ -339,7 +345,13 @@ def gc(client, bucket, grace_days=7, max_bytes=None, protect_keys=None, apply=Fa
             )
             print(warning, file=sys.stderr)
             raise ValueError(warning)
-        while _projected_size(keep_set, snapshots, objects, protected) > max_bytes:
+        unavoidable_keys = set(protected)
+        for key, item in objects.items():
+            if not key.startswith("snapshots/") and not key.startswith("objects/"):
+                unavoidable_keys.add(key)
+            elif key.startswith("objects/") and _to_utc(item["LastModified"]) >= cutoff:
+                unavoidable_keys.add(key)
+        while _projected_size(keep_set, snapshots, objects, unavoidable_keys) > max_bytes:
             droppable = [sid for sid in ordered_ids if sid in keep_set and sid not in pinned_ids]
             if not droppable:
                 break

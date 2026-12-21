@@ -45,11 +45,11 @@ def _reconcile_pending(client, bucket, current, existing):
     if isinstance(prior_doc, dict) and isinstance(prior_doc.get("pending_previous"), str):
         if resolved is not None:
             reconciled = json.dumps({"snapshot_id": resolved}).encode()
-            client.put_object(Bucket=bucket, Key=PREVIOUS_POINTER, Body=reconciled,
-                              ContentType="application/json", CacheControl="no-cache",
-                              IfMatch=prior_obj["ETag"])
         else:
-            client.delete_object(Bucket=bucket, Key=PREVIOUS_POINTER)
+            reconciled = json.dumps({"snapshot_id": None}).encode()
+        client.put_object(Bucket=bucket, Key=PREVIOUS_POINTER, Body=reconciled,
+                          ContentType="application/json", CacheControl="no-cache",
+                          IfMatch=prior_obj["ETag"])
     return resolved
 
 
@@ -82,7 +82,9 @@ def publish(client, root, expected, budget, apply=False, bucket=BUCKET, limit=LI
         raise ValueError(f"expected {expected}, found {current}")
     prev_raw = None
     pending_raw = None
-    if current != "empty" and current != sid:
+    if current == "empty":
+        prev_raw = json.dumps({"snapshot_id": None}).encode()
+    elif current != sid:
         prev_doc = {"snapshot_id": current}
         prev_raw = json.dumps(prev_doc).encode()
         pending_doc = {"pending_previous": current}
@@ -94,7 +96,7 @@ def publish(client, root, expected, budget, apply=False, bucket=BUCKET, limit=LI
         pending_raw = json.dumps(pending_doc).encode()
     planned = {**existing, **{k: v[0] for k, v in entries.items()}, POINTER: len(raw)}
     if prev_raw is not None:
-        planned[PREVIOUS_POINTER] = max(len(prev_raw), len(pending_raw))
+        planned[PREVIOUS_POINTER] = max(len(prev_raw), len(pending_raw) if pending_raw is not None else 0)
     size = sum(planned.values())
     if size > budget:
         raise ValueError(f"need {size} bytes, bucket budget {budget}")

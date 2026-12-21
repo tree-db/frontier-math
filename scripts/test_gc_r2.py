@@ -762,9 +762,12 @@ class GcR2Tests(unittest.TestCase):
                 publish(self.s3, root_b, "SNAPA", 8000, True, bucket=PROD_BUCKET)
             self.s3.put_object = real_put
 
-            # Retrying active SNAPA must delete previous_snapshot.json (no prior rollback target).
+            # Retrying active SNAPA must clear pending_previous and record explicit null previous.
             publish(self.s3, root_a, "SNAPA", 8000, True, bucket=PROD_BUCKET)
-            self.assertNotIn(PREVIOUS_POINTER, self.list_keys())
+            null_prev = json.loads(
+                self.s3.get_object(Bucket=PROD_BUCKET, Key=PREVIOUS_POINTER)["Body"].read()
+            )
+            self.assertEqual(null_prev, {"snapshot_id": None})
 
             # Complete SNAPA -> SNAPB, then fail SNAPB -> SNAPC before root manifest.json flip.
             publish(self.s3, root_b, "SNAPA", 8000, True, bucket=PROD_BUCKET)
@@ -860,6 +863,84 @@ class GcR2Tests(unittest.TestCase):
             plan = gc(self.s3, PROD_BUCKET, grace_days=7, apply=True, now=self.now)
             self.assertIn("SNAPB", plan["kept_snapshots"])
             self.assertIn("SNAPC", plan["kept_snapshots"])
+
+    def test_20_max_bytes_accounts_for_site_overhead(self):
+        t_old = self.now - timedelta(days=10)
+        t_aged_obj = self.now - timedelta(days=35)
+        t_mid = self.now - timedelta(days=2)
+        t_new = self.now - timedelta(days=1)
+        shared = b"S" * 100
+        # Add fixed _site/ overhead that pushes snapshots + _site/ over max_bytes,
+        # forcing the droppable third snapshot EXTRA to be evicted so retained_bytes <= max_bytes.
+        self.s3.put_object(Bucket=PROD_BUCKET, Key="_site/app.js", Body=b"X" * 300)
+        self.times["_site/app.js"] = t_old
+        _, _, extra_objs = self.put_snapshot(
+            "EXTRA", [("value-l0-1.log", shared), ("value-l0-2.log", b"E" * 100)],
+            created_at_utc=t_old.isoformat().replace("+00:00", "Z"),
+            last_modified=t_old,
+        )
+        for key in extra_objs:
+            if key.endswith("value-l0-2.log"):
+                self.times[key] = t_aged_obj
+        self.put_snapshot(
+            "PREV", [("value-l0-1.log", shared)],
+            created_at_utc=t_mid.isoformat().replace("+00:00", "Z"),
+            last_modified=t_mid,
+        )
+        self.put_snapshot(
+            "ACTIVE", [("value-l0-1.log", shared)],
+            created_at_utc=t_new.isoformat().replace("+00:00", "Z"),
+            last_modified=t_new,
+            make_active=True,
+        )
+        self.put_previous("PREV")
+        _wrap_last_modified(self.s3, self.times, self.now)
+
+        listing = {
+            x["Key"]: x["Size"]
+            for x in self.s3.list_objects_v2(Bucket=PROD_BUCKET)["Contents"]
+        }
+        # Set max_bytes to fit {ACTIVE, PREV} + root manifest + previous pointer + _site/,
+        # but NOT EXTRA. Without _site/ overhead in _projected_size, EXTRA would be kept.
+        extra_keys = {
+            "snapshots/EXTRA/manifest.json",
+            "snapshots/EXTRA/meta.tar.zst",
+            *[k for k in listing if k.startswith("objects/") and k.endswith("value-l0-2.log")],
+        }
+        target_retained = sum(size for key, size in listing.items() if key not in extra_keys)
+        plan = gc(self.s3, PROD_BUCKET, grace_days=30, max_bytes=target_retained, apply=True, now=self.now)
+        self.assertEqual(plan["kept_snapshots"], ["ACTIVE", "PREV"])
+        self.assertEqual(plan["dropped_snapshots"], ["EXTRA"])
+        self.assertLessEqual(plan["retained_bytes"], target_retained)
+
+    def test_21_first_publish_null_previous_allows_reclaiming_interrupted_b(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root_a = Path(tmp) / "A"
+            fixture(root_a, "SNAPA")
+            publish(self.s3, root_a, "empty", 8000, True, bucket=PROD_BUCKET)
+            prev_doc = json.loads(
+                self.s3.get_object(Bucket=PROD_BUCKET, Key=PREVIOUS_POINTER)["Body"].read()
+            )
+            self.assertEqual(prev_doc, {"snapshot_id": None})
+
+        old_time = self.now - timedelta(days=20)
+        # Simulate an interrupted replacement upload SNAPB aged past grace_days.
+        _, _, b_objs = self.put_snapshot(
+            "SNAPB", [("value-l0-2.log", b"interrupted-b")],
+            created_at_utc=old_time.isoformat().replace("+00:00", "Z"),
+            last_modified=old_time,
+            make_active=False,
+        )
+        _wrap_last_modified(self.s3, self.times, self.now)
+
+        plan = gc(self.s3, PROD_BUCKET, grace_days=7, apply=True, now=self.now)
+        self.assertEqual(plan["kept_snapshots"], ["SNAPA"])
+        self.assertEqual(plan["dropped_snapshots"], ["SNAPB"])
+        remaining = self.list_keys()
+        self.assertIn("snapshots/SNAPA/manifest.json", remaining)
+        self.assertNotIn("snapshots/SNAPB/manifest.json", remaining)
+        for key in b_objs:
+            self.assertNotIn(key, remaining)
 
 
 if __name__ == "__main__":
