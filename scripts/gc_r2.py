@@ -1,4 +1,11 @@
-"""Grace-window mark-and-sweep garbage collector for R2 snapshot buckets."""
+"""Grace-window mark-and-sweep garbage collector for R2 snapshot buckets.
+
+Production callers MUST serialize `stage_r2.py` and `gc_r2.py --apply` under a
+single publisher lock/concurrency group (for example, GitHub Actions
+`deploy-prod`). As defense in depth, `gc()` rechecks the root `manifest.json`
+and `previous_snapshot.json` pointers before Phase 1 and Phase 2 deletions and
+before each delete batch.
+"""
 import argparse
 from datetime import datetime, timedelta, timezone
 import json
@@ -11,7 +18,7 @@ import boto3
 from botocore.config import Config
 from botocore.exceptions import ClientError
 
-from stage_r2 import ALLOWED_BUCKETS, POINTER
+from stage_r2 import ALLOWED_BUCKETS, POINTER, PREVIOUS_POINTER
 
 SNAPSHOT_ID_RE = re.compile(r"[A-Z2-7]+")
 SNAPSHOT_MANIFEST_RE = re.compile(r"snapshots/([^/]+)/manifest\.json")
@@ -144,8 +151,35 @@ def _projected_size(snapshot_ids, snapshots, objects, protect_keys):
     return sum(key_sizes.values())
 
 
-def _delete_keys(client, bucket, keys):
+def _read_optional_pointer(client, bucket, key):
+    try:
+        obj = client.get_object(Bucket=bucket, Key=key)
+    except ClientError as exc:
+        code = exc.response.get("Error", {}).get("Code", "")
+        status = exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode")
+        if code in ("NoSuchKey", "404") or status == 404:
+            return None, None
+        raise ValueError(f"unreadable pointer {key}") from exc
+    return obj.get("ETag"), obj["Body"].read()
+
+
+def _verify_pointers_unchanged(client, bucket, pointer_etag, pointer_raw, prev_etag, prev_raw):
+    try:
+        current = client.get_object(Bucket=bucket, Key=POINTER)
+    except ClientError as exc:
+        raise ValueError(f"active pointer {POINTER} became unreadable during GC") from exc
+    current_raw = current["Body"].read()
+    if current.get("ETag") != pointer_etag or current_raw != pointer_raw:
+        raise ValueError(f"active pointer {POINTER} changed during GC; aborting deletions")
+    cur_prev_etag, cur_prev_raw = _read_optional_pointer(client, bucket, PREVIOUS_POINTER)
+    if cur_prev_etag != prev_etag or cur_prev_raw != prev_raw:
+        raise ValueError(f"previous pointer {PREVIOUS_POINTER} changed during GC; aborting deletions")
+
+
+def _delete_keys(client, bucket, keys, pre_batch_check=None):
     for start in range(0, len(keys), 1000):
+        if pre_batch_check is not None:
+            pre_batch_check()
         batch = keys[start:start + 1000]
         response = client.delete_objects(
             Bucket=bucket,
@@ -156,7 +190,8 @@ def _delete_keys(client, bucket, keys):
             raise RuntimeError(f"failed to delete objects in {bucket}: {errors}")
 
 
-def gc(client, bucket, grace_days=7, max_bytes=None, protect_keys=None, apply=False, now=None):
+def gc(client, bucket, grace_days=7, max_bytes=None, protect_keys=None, apply=False, now=None,
+       previous_id=None):
     """Plan and optionally apply two-phase grace-window GC on an R2 snapshot bucket."""
     if bucket not in ALLOWED_BUCKETS:
         raise ValueError(f"unsupported bucket {bucket}")
@@ -168,23 +203,33 @@ def gc(client, bucket, grace_days=7, max_bytes=None, protect_keys=None, apply=Fa
     current_time = _to_utc(now if now is not None else datetime.now(timezone.utc))
     cutoff = current_time - timedelta(days=grace_days)
 
-    # 1. Fail closed on missing or invalid active pointer.
+    # 1. Fail closed on missing or invalid active pointer (and validate complete schema).
     try:
-        pointer_raw = client.get_object(Bucket=bucket, Key=POINTER)["Body"].read()
+        pointer_obj = client.get_object(Bucket=bucket, Key=POINTER)
+        pointer_etag = pointer_obj.get("ETag")
+        pointer_raw = pointer_obj["Body"].read()
     except ClientError as exc:
         raise ValueError(f"missing or unreadable active pointer {POINTER}") from exc
     try:
         pointer_doc = json.loads(pointer_raw)
     except json.JSONDecodeError as exc:
         raise ValueError(f"corrupt active pointer {POINTER}") from exc
-    if not isinstance(pointer_doc, dict):
-        raise ValueError(f"invalid active pointer {POINTER}")
-    schema_version = pointer_doc.get("schema_version")
-    if isinstance(schema_version, bool) or schema_version != 1:
-        raise ValueError(f"invalid schema_version in {POINTER}")
-    active_id = pointer_doc.get("snapshot_id")
-    if not isinstance(active_id, str) or not SNAPSHOT_ID_RE.fullmatch(active_id):
-        raise ValueError(f"invalid snapshot_id in {POINTER}")
+    pointer_info = validate_manifest(pointer_doc)
+    active_id = pointer_info["snapshot_id"]
+
+    prev_pointer_etag, prev_pointer_raw = _read_optional_pointer(client, bucket, PREVIOUS_POINTER)
+    prev_pointer_id = None
+    if prev_pointer_raw is not None:
+        try:
+            prev_doc = json.loads(prev_pointer_raw)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"corrupt previous pointer {PREVIOUS_POINTER}") from exc
+        if not isinstance(prev_doc, dict):
+            raise ValueError(f"invalid previous pointer {PREVIOUS_POINTER}")
+        candidate = prev_doc.get("snapshot_id")
+        if not isinstance(candidate, str) or not SNAPSHOT_ID_RE.fullmatch(candidate):
+            raise ValueError(f"invalid snapshot_id in {PREVIOUS_POINTER}")
+        prev_pointer_id = candidate
 
     # 2. Enumerate bucket objects.
     pages = client.get_paginator("list_objects_v2").paginate(Bucket=bucket)
@@ -196,6 +241,7 @@ def gc(client, bucket, grace_days=7, max_bytes=None, protect_keys=None, apply=Fa
 
     # 3. Read and validate all snapshots/*/manifest.json.
     snapshots = {}
+    raw_manifests = {}
     for key, item in objects.items():
         match = SNAPSHOT_MANIFEST_RE.fullmatch(key)
         if not match:
@@ -210,9 +256,14 @@ def gc(client, bucket, grace_days=7, max_bytes=None, protect_keys=None, apply=Fa
         last_modified = _to_utc(item["LastModified"])
         info["sort_time"] = info["created_at_utc"] if info["created_at_utc"] is not None else last_modified
         snapshots[expected_sid] = info
+        raw_manifests[expected_sid] = raw
 
     if active_id not in snapshots:
         raise ValueError(f"active snapshot {active_id} missing from snapshots/{active_id}/manifest.json")
+    if raw_manifests[active_id] != pointer_raw:
+        raise ValueError(
+            f"active pointer {POINTER} diverges from snapshots/{active_id}/manifest.json"
+        )
 
     ordered_ids = sorted(
         snapshots.keys(),
@@ -222,10 +273,22 @@ def gc(client, bucket, grace_days=7, max_bytes=None, protect_keys=None, apply=Fa
 
     # 4. Select keep_snapshots.
     other_ids = [sid for sid in ordered_ids if sid != active_id]
-    previous_id = other_ids[0] if other_ids else None
-    pinned_ids = {active_id}
     if previous_id is not None:
-        pinned_ids.add(previous_id)
+        if not isinstance(previous_id, str) or not SNAPSHOT_ID_RE.fullmatch(previous_id):
+            raise ValueError(f"invalid --previous-id: {previous_id}")
+        if previous_id == active_id:
+            raise ValueError(f"--previous-id must differ from active snapshot {active_id}")
+        if previous_id not in snapshots:
+            raise ValueError(f"--previous-id {previous_id} missing from snapshots/")
+        resolved_previous_id = previous_id
+    elif prev_pointer_id is not None and prev_pointer_id != active_id and prev_pointer_id in snapshots:
+        resolved_previous_id = prev_pointer_id
+    else:
+        resolved_previous_id = other_ids[0] if other_ids else None
+
+    pinned_ids = {active_id}
+    if resolved_previous_id is not None:
+        pinned_ids.add(resolved_previous_id)
 
     keep_set = set(pinned_ids)
     for sid in ordered_ids:
@@ -287,10 +350,15 @@ def gc(client, bucket, grace_days=7, max_bytes=None, protect_keys=None, apply=Fa
     if not apply:
         return summary
 
+    def _recheck():
+        _verify_pointers_unchanged(
+            client, bucket, pointer_etag, pointer_raw, prev_pointer_etag, prev_pointer_raw,
+        )
+
     if delete_snapshot_keys:
-        _delete_keys(client, bucket, delete_snapshot_keys)
+        _delete_keys(client, bucket, delete_snapshot_keys, pre_batch_check=_recheck)
     if delete_object_keys:
-        _delete_keys(client, bucket, delete_object_keys)
+        _delete_keys(client, bucket, delete_object_keys, pre_batch_check=_recheck)
     return summary
 
 
@@ -302,6 +370,8 @@ if __name__ == "__main__":
                         help="minimum age in days before unreferenced snapshots/objects may be deleted")
     parser.add_argument("--max-bytes", type=int, default=None,
                         help="maximum deduplicated retained bytes (never drops active or previous)")
+    parser.add_argument("--previous-id", default=None,
+                        help="explicit snapshot ID to pin as rollback target instead of previous_snapshot.json/newest")
     parser.add_argument("--protect-keys-from", type=Path, default=None,
                         help="JSON file with key list or canonical snapshot manifest to protect")
     parser.add_argument("--apply", action="store_true",
@@ -318,4 +388,4 @@ if __name__ == "__main__":
                       config=Config(request_checksum_calculation="when_required",
                                     response_checksum_validation="when_required"))
     gc(s3, bucket=args.bucket, grace_days=args.grace_days, max_bytes=args.max_bytes,
-       protect_keys=protected_keys, apply=args.apply)
+       protect_keys=protected_keys, apply=args.apply, previous_id=args.previous_id)

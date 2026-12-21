@@ -9,7 +9,8 @@ import boto3
 from moto import mock_aws
 
 from gc_r2 import gc, load_protected_keys
-from stage_r2 import POINTER, PROD_BUCKET
+from stage_r2 import POINTER, PREVIOUS_POINTER, PROD_BUCKET, publish
+from test_stage_r2 import fixture
 
 
 def make_snapshot(sid, segments, created_at_utc=None):
@@ -436,6 +437,124 @@ class GcR2Tests(unittest.TestCase):
         plan = gc(self.s3, PROD_BUCKET, grace_days=7, apply=False, now=self.now)
         self.assertEqual(plan["kept_snapshots"], ["MMMACTIVE", "AAAPREV"])
         self.assertEqual(plan["dropped_snapshots"], ["ZZZOLD"])
+
+    def test_10_incomplete_and_divergent_root_manifest_fail_closed(self):
+        old_time = self.now - timedelta(days=20)
+        self.put_snapshot(
+            "OLD", [("value-l0-1.log", b"old-data")],
+            created_at_utc=old_time.isoformat().replace("+00:00", "Z"),
+            last_modified=old_time,
+        )
+        active_manifest, _, _ = self.put_snapshot(
+            "ACTIVE", [("value-l0-1.log", b"active-data")],
+            created_at_utc=self.now.isoformat().replace("+00:00", "Z"),
+            last_modified=self.now,
+            make_active=True,
+        )
+        _wrap_last_modified(self.s3, self.times, self.now)
+
+        # Incomplete root manifest (only schema_version + snapshot_id) fails closed.
+        self.s3.put_object(
+            Bucket=PROD_BUCKET, Key=POINTER,
+            Body=json.dumps({"schema_version": 1, "snapshot_id": "ACTIVE"}).encode(),
+        )
+        before = self.list_keys()
+        with self.assertRaises(ValueError):
+            gc(self.s3, PROD_BUCKET, grace_days=7, apply=True, now=self.now)
+        self.assertEqual(self.list_keys(), before)
+
+        # Valid-schema root manifest that diverges from snapshots/ACTIVE/manifest.json fails closed.
+        divergent = json.loads(active_manifest)
+        divergent["created_at_utc"] = (self.now - timedelta(days=1)).isoformat().replace("+00:00", "Z")
+        self.s3.put_object(Bucket=PROD_BUCKET, Key=POINTER, Body=json.dumps(divergent).encode())
+        with self.assertRaisesRegex(ValueError, "diverges"):
+            gc(self.s3, PROD_BUCKET, grace_days=7, apply=True, now=self.now)
+        self.assertEqual(self.list_keys(), before)
+
+    def test_11_interrupted_upload_preserves_previous_snapshot_pointer(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root_a, root_b = Path(tmp) / "A", Path(tmp) / "B"
+            fixture(root_a, "SNAPA")
+            fixture(root_b, "SNAPB")
+            publish(self.s3, root_a, "empty", 8000, True, bucket=PROD_BUCKET)
+            publish(self.s3, root_b, "SNAPA", 8000, True, bucket=PROD_BUCKET)
+            prev_doc = json.loads(
+                self.s3.get_object(Bucket=PROD_BUCKET, Key=PREVIOUS_POINTER)["Body"].read()
+            )
+            self.assertEqual(prev_doc, {"snapshot_id": "SNAPA"})
+
+        t_old = self.now - timedelta(days=20)
+        t_mid = self.now - timedelta(days=10)
+        t_new = self.now - timedelta(days=1)
+        self.times["snapshots/SNAPA/manifest.json"] = t_old
+        self.times["snapshots/SNAPA/meta.tar.zst"] = t_old
+        self.times["snapshots/SNAPB/manifest.json"] = t_mid
+        self.times["snapshots/SNAPB/meta.tar.zst"] = t_mid
+        # Upload SNAPC without flipping root manifest.json (simulating interrupted publish).
+        self.put_snapshot(
+            "SNAPC", [("value-l0-2.log", b"interrupted-c")],
+            created_at_utc=t_new.isoformat().replace("+00:00", "Z"),
+            last_modified=t_new,
+            make_active=False,
+        )
+        _wrap_last_modified(self.s3, self.times, self.now)
+
+        # Even with max_bytes tight enough to force trimming, SNAPA & SNAPB stay pinned.
+        plan = gc(self.s3, PROD_BUCKET, grace_days=7, apply=True, now=self.now, max_bytes=1200)
+        self.assertIn("SNAPA", plan["kept_snapshots"])
+        self.assertIn("SNAPB", plan["kept_snapshots"])
+        self.assertNotIn("snapshots/SNAPA/manifest.json", plan["delete_snapshot_keys"])
+        self.assertNotIn("snapshots/SNAPA/meta.tar.zst", plan["delete_snapshot_keys"])
+        self.assertIn("snapshots/SNAPA/manifest.json", self.list_keys())
+        self.assertIn("snapshots/SNAPB/manifest.json", self.list_keys())
+        self.assertIn(PREVIOUS_POINTER, self.list_keys())
+
+    def test_12_concurrent_pointer_flip_aborts_before_deletion(self):
+        old_time = self.now - timedelta(days=15)
+        mid_time = self.now - timedelta(days=10)
+        new_time = self.now - timedelta(days=1)
+        old_manifest, _, old_objs = self.put_snapshot(
+            "OLD", [("value-l0-1.log", b"old-data")],
+            created_at_utc=old_time.isoformat().replace("+00:00", "Z"),
+            last_modified=old_time,
+        )
+        self.put_snapshot(
+            "PREV", [("value-l0-1.log", b"prev-data")],
+            created_at_utc=mid_time.isoformat().replace("+00:00", "Z"),
+            last_modified=mid_time,
+        )
+        self.put_snapshot(
+            "ACTIVE", [("value-l0-1.log", b"active-data")],
+            created_at_utc=new_time.isoformat().replace("+00:00", "Z"),
+            last_modified=new_time,
+            make_active=True,
+        )
+        _wrap_last_modified(self.s3, self.times, self.now)
+
+        # Simulate a concurrent publisher flipping root manifest.json to OLD right before Phase 1 deletes.
+        real_delete = self.s3.delete_objects
+        real_get_object = self.s3.get_object
+        flipped = {"done": False}
+
+        def racing_delete(**kwargs):
+            raise AssertionError("delete_objects must not run after active pointer changes")
+
+        def intercept_get(**kwargs):
+            resp = real_get_object(**kwargs)
+            if kwargs["Key"] == "snapshots/OLD/manifest.json" and not flipped["done"]:
+                self.s3.put_object(Bucket=PROD_BUCKET, Key=POINTER, Body=old_manifest)
+                flipped["done"] = True
+            return resp
+
+        self.s3.get_object = intercept_get
+        self.s3.delete_objects = racing_delete
+        before = self.list_keys()
+        with self.assertRaisesRegex(ValueError, "changed during GC"):
+            gc(self.s3, PROD_BUCKET, grace_days=7, apply=True, now=self.now)
+        self.s3.delete_objects = real_delete
+        self.assertEqual(self.list_keys(), before)
+        for key in old_objs:
+            self.assertIn(key, self.list_keys())
 
 
 if __name__ == "__main__":

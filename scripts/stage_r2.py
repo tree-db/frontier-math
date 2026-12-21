@@ -15,6 +15,7 @@ BUCKET = "frontier-math-snapshots-staging"
 PROD_BUCKET = "frontier-math-snapshots-prod"
 ALLOWED_BUCKETS = (BUCKET, PROD_BUCKET)
 POINTER = "manifest.json"
+PREVIOUS_POINTER = "previous_snapshot.json"
 LIMIT = 8_000_000_000
 
 
@@ -45,7 +46,12 @@ def publish(client, root, expected, budget, apply=False, bucket=BUCKET, limit=LI
         condition = {"IfMatch": previous["ETag"]}
     if expected != current:
         raise ValueError(f"expected {expected}, found {current}")
+    prev_raw = None
+    if current != "empty" and current != sid:
+        prev_raw = json.dumps({"snapshot_id": current}).encode()
     planned = {**existing, **{k: v[0] for k, v in entries.items()}, POINTER: len(raw)}
+    if prev_raw is not None:
+        planned[PREVIOUS_POINTER] = len(prev_raw)
     size = sum(planned.values())
     if size > budget:
         raise ValueError(f"need {size} bytes, bucket budget {budget}")
@@ -69,6 +75,9 @@ def publish(client, root, expected, budget, apply=False, bucket=BUCKET, limit=LI
                       CacheControl="no-cache", **condition)
     if client.get_object(Bucket=bucket, Key=POINTER)["Body"].read() != raw:
         raise ValueError("pointer readback mismatch")
+    if prev_raw is not None:
+        client.put_object(Bucket=bucket, Key=PREVIOUS_POINTER, Body=prev_raw,
+                          ContentType="application/json", CacheControl="no-cache")
     print(f"verified pointer {sid} in {bucket}")
 
 

@@ -9,7 +9,7 @@ from botocore.exceptions import ClientError
 from moto import mock_aws
 
 from stage_retained import stage
-from stage_r2 import BUCKET, POINTER, PROD_BUCKET, publish
+from stage_r2 import BUCKET, POINTER, PREVIOUS_POINTER, PROD_BUCKET, publish
 
 
 def fixture(root, sid):
@@ -68,7 +68,9 @@ class Staging(unittest.TestCase):
         for root, expected in [(self.a, "empty"), (self.b, "A"), (self.a, "B")]:
             publish(self.s3, root, expected, 8000, True)
             self.assertEqual(self.active(), (root / POINTER).read_bytes())
-        self.assertEqual(self.s3.list_objects_v2(Bucket=BUCKET)["KeyCount"], 6)
+        self.assertEqual(self.s3.list_objects_v2(Bucket=BUCKET)["KeyCount"], 7)
+        prev = json.loads(self.s3.get_object(Bucket=BUCKET, Key=PREVIOUS_POINTER)["Body"].read())
+        self.assertEqual(prev, {"snapshot_id": "B"})
 
     def test_failure_preserves_active(self):
         publish(self.s3, self.a, "empty", 8000, True)
