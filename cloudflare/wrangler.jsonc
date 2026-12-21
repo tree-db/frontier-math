@@ -2,11 +2,17 @@
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "frontier-math-treedb-dev",
   "main": "worker.js",
-  "compatibility_date": "2026-01-01",
+  "compatibility_date": "2026-12-01",
   "routes": [
     {
       "pattern": "math.treedb.dev",
       "custom_domain": true
+    }
+  ],
+  "r2_buckets": [
+    {
+      "binding": "SNAPSHOTS",
+      "bucket_name": "frontier-math-snapshots-prod"
     }
   ]
 }
