@@ -19,7 +19,7 @@
       repo: "https://github.com/tree-db/frontier-math",
       releaseTag: "https://github.com/tree-db/frontier-math/releases/tag/treedb-index-latest",
       releaseApi: "https://api.github.com/repos/tree-db/frontier-math/releases/tags/treedb-index-latest",
-      manifest: "/release/v1/manifest.json",
+      manifest: "./release/v1/manifest.json",
       skill: "https://math.treedb.dev/SKILL.md"
     },
     facets: {
@@ -50,27 +50,81 @@
 
   let atlasConfig = DEFAULT_ATLAS_CONFIG;
 
-  async function loadAtlasConfig(url = "./atlas.config.json") {
+  function resolveManifestUrl(manifestUrl = atlasConfig.urls.manifest, baseHref = window.location.href) {
+    return new URL(manifestUrl, baseHref).href;
+  }
+
+  function applyAtlasConfig(cfg) {
+    atlasConfig = mergeAtlasConfig(cfg);
+    if (typeof document === "undefined") return atlasConfig;
+
+    if (atlasConfig.branding.title) {
+      document.title = atlasConfig.branding.title;
+    }
+    const metaDesc = typeof document.querySelector === "function"
+      ? document.querySelector('meta[name="description"]')
+      : null;
+    if (metaDesc && atlasConfig.branding.description) {
+      metaDesc.setAttribute("content", atlasConfig.branding.description);
+    }
+
+    const brandReset = document.getElementById("brand-reset");
+    if (brandReset) {
+      if (atlasConfig.branding.shortName) brandReset.textContent = atlasConfig.branding.shortName;
+      if (atlasConfig.branding.ariaLabel) brandReset.setAttribute("aria-label", atlasConfig.branding.ariaLabel);
+    }
+
+    const headerReleaseLink = document.getElementById("header-release-link");
+    if (headerReleaseLink && atlasConfig.urls.releaseTag) {
+      headerReleaseLink.href = atlasConfig.urls.releaseTag;
+    }
+
+    if (typeof document.querySelector === "function") {
+      const facetSelectors = [
+        ["#semantic-facet-group .facet-group-label", atlasConfig.facets.searchMode],
+        ["#lab-facet-group .facet-group-label", atlasConfig.facets.lab],
+        ["#repo-facet-group .facet-group-label", atlasConfig.facets.repo],
+        ["#corrections-facet-group .facet-group-label", atlasConfig.facets.corrections],
+        ["#author-facet-group .facet-group-label", atlasConfig.facets.author],
+        ['label[for="sort-select"]', atlasConfig.facets.sort],
+      ];
+      for (const [selector, label] of facetSelectors) {
+        if (!label) continue;
+        const el = document.querySelector(selector);
+        if (el) el.textContent = label;
+      }
+
+      const areaEl = document.getElementById("area-facets")?.closest?.(".facet-group")?.querySelector?.(".facet-group-label");
+      if (areaEl && atlasConfig.facets.area) areaEl.textContent = atlasConfig.facets.area;
+      const kindEl = document.getElementById("kind-facets")?.closest?.(".facet-group")?.querySelector?.(".facet-group-label");
+      if (kindEl && atlasConfig.facets.kind) kindEl.textContent = atlasConfig.facets.kind;
+    }
+
+    return atlasConfig;
+  }
+
+  async function loadAtlasConfig(url = "./atlas.config.json", { timeoutMs = 1500 } = {}) {
+    const controller = typeof AbortController === "function" ? new AbortController() : null;
+    const timer = controller && timeoutMs > 0 ? setTimeout(() => controller.abort(), timeoutMs) : null;
     try {
-      const resp = await fetch(url, { cache: "no-cache" });
+      const init = controller ? { cache: "no-cache", signal: controller.signal } : { cache: "no-cache" };
+      const resp = await fetch(url, init);
       if (!resp || !resp.ok) return DEFAULT_ATLAS_CONFIG;
       const data = await resp.json();
       atlasConfig = mergeAtlasConfig(data);
       return atlasConfig;
     } catch (_) {
       return DEFAULT_ATLAS_CONFIG;
+    } finally {
+      if (timer !== null) clearTimeout(timer);
     }
   }
 
   if (typeof window !== "undefined") {
     window.loadAtlasConfig = loadAtlasConfig;
+    window.applyAtlasConfig = applyAtlasConfig;
+    window.resolveManifestUrl = resolveManifestUrl;
   }
-
-  const STORE_NAME = DEFAULT_ATLAS_CONFIG.storeName;
-  const MANIFEST_URL = DEFAULT_ATLAS_CONFIG.urls.manifest;
-  const GITHUB_REPO_URL = DEFAULT_ATLAS_CONFIG.urls.repo;
-  const GITHUB_RELEASE_TAG_URL = DEFAULT_ATLAS_CONFIG.urls.releaseTag;
-  const GITHUB_RELEASE_API = DEFAULT_ATLAS_CONFIG.urls.releaseApi;
   const PAGE_SIZE = 25;
   const SOURCE_CONTEXT_LINES = 25;
   const MAX_SOURCE_CACHE = 25;
@@ -1022,7 +1076,7 @@
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 4000);
     try {
-      const resp = await fetch(GITHUB_RELEASE_API, {
+      const resp = await fetch(atlasConfig.urls.releaseApi, {
         headers: { Accept: "application/vnd.github+json" },
         signal: controller.signal
       });
@@ -1057,8 +1111,8 @@
 
     const commit = manifest.commit_sha || "";
     dom.statCommit.textContent = shortSha(commit);
-    dom.statCommit.href = commit ? `${GITHUB_REPO_URL}/commit/${commit}` : GITHUB_REPO_URL;
-    dom.statRelease.href = state.releaseInfo?.html_url || GITHUB_RELEASE_TAG_URL;
+    dom.statCommit.href = commit ? `${atlasConfig.urls.repo}/commit/${commit}` : atlasConfig.urls.repo;
+    dom.statRelease.href = state.releaseInfo?.html_url || atlasConfig.urls.releaseTag;
 
     dom.hydrationPanel.hidden = true;
     dom.statTray.hidden = false;
@@ -1094,8 +1148,8 @@
     try {
       const hydrateRes = await rpc({
         op: "hydrate",
-        store: STORE_NAME,
-        manifestUrl: new URL(MANIFEST_URL, window.location.href).href,
+        store: atlasConfig.storeName,
+        manifestUrl: resolveManifestUrl(atlasConfig.urls.manifest, window.location.href),
         force, background
       });
       if (background && hydrateRes.snapshot === state.manifest?.snapshot_id) {
@@ -3077,7 +3131,7 @@
       ? hit.url
       : hit.file
         ? `https://github.com/${hit.repo || "google-deepmind/formal-papers"}/blob/${hit.repo ? "main" : commit}/${hit.file}${hit.line ? `#L${hit.line}` : ""}`
-        : GITHUB_REPO_URL;
+        : atlasConfig.urls.repo;
     dom.declRoomGithubLink.hidden = false;
     dom.declRoomGithubLink.href = ghUrl;
     dom.declRoomGithubLink.textContent = hit.kind === "manuscript" && /\.pdf$/i.test(ghUrl) ? "Open PDF \u2197" : "View on GitHub \u2197";
@@ -4150,7 +4204,7 @@
     closeOpfsInspector();
     state.rangeEvents = [];
     try {
-      await rpc({ op: "clearCache", store: STORE_NAME }).catch(() => {});
+      await rpc({ op: "clearCache", store: atlasConfig.storeName }).catch(() => {});
     } catch (_) {}
     await hydrateAndBoot({ force: true });
   });
@@ -5085,8 +5139,13 @@
     }
   });
 
+  async function startApp() {
+    const cfg = await loadAtlasConfig();
+    applyAtlasConfig(cfg);
+    await hydrateAndBoot({ force: false });
+  }
+
   syncWorkspaceNavActive();
-  loadAtlasConfig();
   captureAppVersion();
-  hydrateAndBoot({ force: false });
+  startApp();
 })();

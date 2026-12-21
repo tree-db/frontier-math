@@ -6,6 +6,13 @@ import vm from "node:vm";
 const configSource = readFileSync(new URL("../atlas.config.json", import.meta.url), "utf8");
 const config = JSON.parse(configSource);
 const appSource = readFileSync(new URL("../app.js", import.meta.url), "utf8");
+const builtInDefaultConfig = {
+  ...config,
+  urls: {
+    ...config.urls,
+    manifest: "./release/v1/manifest.json",
+  },
+};
 
 function makeClassList() {
   const set = new Set();
@@ -25,8 +32,10 @@ function makeClassList() {
 }
 
 function makeElement(id = "") {
+  const attrs = new Map();
   return {
     id,
+    href: "",
     hidden: false,
     disabled: false,
     checked: false,
@@ -40,9 +49,9 @@ function makeElement(id = "") {
     classList: makeClassList(),
     addEventListener() {},
     removeEventListener() {},
-    setAttribute() {},
-    getAttribute() { return null; },
-    removeAttribute() {},
+    setAttribute(k, v) { attrs.set(k, String(v)); },
+    getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
+    removeAttribute(k) { attrs.delete(k); },
     appendChild() {},
     append() {},
     prepend() {},
@@ -66,13 +75,82 @@ function makeElement(id = "") {
   };
 }
 
-function loadAppForConfig(fetchImpl) {
+function flushMicrotasks(ticks = 20) {
+  let p = Promise.resolve();
+  for (let i = 0; i < ticks; i++) p = p.then(() => {});
+  return p;
+}
+
+function loadAppForConfig(fetchImpl, { href = "https://math.treedb.dev/" } = {}) {
   const elements = new Map();
+  const selectorMap = new Map();
   const getEl = id => {
     if (!elements.has(id)) elements.set(id, makeElement(id));
     return elements.get(id);
   };
+  const registerSelector = (selector, el) => {
+    selectorMap.set(selector, el);
+    return el;
+  };
+  const metaDesc = registerSelector('meta[name="description"]', makeElement("meta-desc"));
+  const facetLabels = {
+    searchMode: registerSelector("#semantic-facet-group .facet-group-label", makeElement("lbl-search-mode")),
+    lab: registerSelector("#lab-facet-group .facet-group-label", makeElement("lbl-lab")),
+    repo: registerSelector("#repo-facet-group .facet-group-label", makeElement("lbl-repo")),
+    corrections: registerSelector("#corrections-facet-group .facet-group-label", makeElement("lbl-corrections")),
+    author: registerSelector("#author-facet-group .facet-group-label", makeElement("lbl-author")),
+    sort: registerSelector('label[for="sort-select"]', makeElement("lbl-sort")),
+    area: makeElement("lbl-area"),
+    kind: makeElement("lbl-kind"),
+  };
+  getEl("area-facets").closest = (sel) => sel === ".facet-group"
+    ? { querySelector: (inner) => inner === ".facet-group-label" ? facetLabels.area : null }
+    : null;
+  getEl("kind-facets").closest = (sel) => sel === ".facet-group"
+    ? { querySelector: (inner) => inner === ".facet-group-label" ? facetLabels.kind : null }
+    : null;
+
+  const workerMessages = [];
+  class FakeWorker {
+    constructor() {
+      this.onmessage = null;
+      this.onerror = null;
+    }
+    postMessage(msg) {
+      workerMessages.push(msg);
+      queueMicrotask(() => {
+        if (!this.onmessage) return;
+        if (msg.op === "hydrate") {
+          this.onmessage({
+            data: {
+              id: msg.id,
+              value: {
+                snapshot: "snap-1",
+                cached: true,
+                mode: "lazy-range",
+                manifest: { snapshot_id: "snap-1", total_decls: 10 },
+              },
+            },
+          });
+          return;
+        }
+        if (msg.op === "stats") {
+          this.onmessage({
+            data: {
+              id: msg.id,
+              value: { manifest: { snapshot_id: "snap-1", total_decls: 10 }, labs: [], areas: [], kinds: [] },
+            },
+          });
+          return;
+        }
+        this.onmessage({ data: { id: msg.id, value: { items: [], total: 0, areas: [], labs: [], repos: [] } } });
+      });
+    }
+    terminate() {}
+  }
+
   const documentObj = {
+    title: "",
     visibilityState: "visible",
     activeElement: null,
     documentElement: makeElement("html"),
@@ -81,18 +159,16 @@ function loadAppForConfig(fetchImpl) {
     createElement: tag => makeElement(tag),
     createTextNode: text => ({ textContent: text }),
     createDocumentFragment: () => makeElement("fragment"),
-    querySelector: () => null,
+    querySelector: (selector) => selectorMap.get(selector) || null,
     querySelectorAll: () => [],
     addEventListener() {},
   };
-  class FakeWorker {
-    postMessage() {}
-    terminate() {}
-  }
+
+  const urlObj = new URL(href);
   const locationObj = {
-    href: "https://math.treedb.dev/",
-    search: "",
-    pathname: "/",
+    href: urlObj.href,
+    search: urlObj.search,
+    pathname: urlObj.pathname,
     reload() {},
   };
   const windowObj = {
@@ -132,7 +208,16 @@ function loadAppForConfig(fetchImpl) {
   });
 
   vm.runInContext(appSource, context);
-  return { loadAtlasConfig: windowObj.loadAtlasConfig };
+  return {
+    loadAtlasConfig: windowObj.loadAtlasConfig,
+    applyAtlasConfig: windowObj.applyAtlasConfig,
+    resolveManifestUrl: windowObj.resolveManifestUrl,
+    documentObj,
+    metaDesc,
+    facetLabels,
+    getEl,
+    workerMessages,
+  };
 }
 
 test("atlas.config.json has valid schema and required frontier-math keys", () => {
@@ -195,7 +280,82 @@ test("loadAtlasConfig fetches and merges atlas.config.json over defaults", async
   assert.ok(calls.some(c => c.url === "./atlas.config.json"));
 });
 
-test("loadAtlasConfig falls back to built-in defaults on offline/error/malformed JSON", async () => {
+test("startup awaits atlas.config.json and applies branding, facets, store, and manifest before hydrate", async () => {
+  const customCfg = {
+    schemaVersion: 1,
+    id: "bio-atlas",
+    storeName: "bio-papers-v9",
+    branding: {
+      title: "Bio Atlas — Powered by TreeDB",
+      shortName: "Bio Atlas",
+      ariaLabel: "Bio Atlas home",
+      description: "Searchable bio formalizations.",
+    },
+    urls: {
+      repo: "https://github.com/example/bio-atlas",
+      releaseTag: "https://github.com/example/bio-atlas/releases/tag/latest",
+      releaseApi: "https://api.github.com/repos/example/bio-atlas/releases/tags/latest",
+      manifest: "./data/manifest.json",
+    },
+    facets: {
+      searchMode: "Mode",
+      lab: "Institute",
+      repo: "Source repo",
+      corrections: "Audit notes",
+      area: "Topics",
+      author: "Researchers",
+      kind: "Entry type",
+      sort: "Order",
+    },
+  };
+
+  const env = loadAppForConfig(async (url) => {
+    if (String(url).includes("atlas.config.json")) {
+      return { ok: true, status: 200, headers: { get: () => null }, json: async () => customCfg };
+    }
+    return { ok: false, status: 404, headers: { get: () => null }, json: async () => ({}) };
+  }, { href: "https://example.com/bio/" });
+
+  await flushMicrotasks(25);
+
+  const hydrateMsg = env.workerMessages.find(m => m.op === "hydrate");
+  assert.ok(hydrateMsg, "expected worker hydrate RPC");
+  assert.equal(hydrateMsg.store, "bio-papers-v9");
+  assert.equal(hydrateMsg.manifestUrl, "https://example.com/bio/data/manifest.json");
+
+  assert.equal(env.documentObj.title, "Bio Atlas — Powered by TreeDB");
+  assert.equal(env.metaDesc.getAttribute("content"), "Searchable bio formalizations.");
+  assert.equal(env.getEl("brand-reset").textContent, "Bio Atlas");
+  assert.equal(env.getEl("brand-reset").getAttribute("aria-label"), "Bio Atlas home");
+  assert.equal(env.getEl("header-release-link").href, "https://github.com/example/bio-atlas/releases/tag/latest");
+
+  assert.equal(env.facetLabels.searchMode.textContent, "Mode");
+  assert.equal(env.facetLabels.lab.textContent, "Institute");
+  assert.equal(env.facetLabels.repo.textContent, "Source repo");
+  assert.equal(env.facetLabels.corrections.textContent, "Audit notes");
+  assert.equal(env.facetLabels.area.textContent, "Topics");
+  assert.equal(env.facetLabels.author.textContent, "Researchers");
+  assert.equal(env.facetLabels.kind.textContent, "Entry type");
+  assert.equal(env.facetLabels.sort.textContent, "Order");
+});
+
+test("resolveManifestUrl preserves relative default for subdirectory deployments and allows root-relative override", () => {
+  const { resolveManifestUrl } = loadAppForConfig(
+    async () => ({ ok: false, status: 404, headers: { get: () => null }, json: async () => ({}) }),
+    { href: "https://example.com/atlas/" }
+  );
+
+  assert.equal(
+    resolveManifestUrl(builtInDefaultConfig.urls.manifest, "https://example.com/atlas/"),
+    "https://example.com/atlas/release/v1/manifest.json"
+  );
+  assert.equal(
+    resolveManifestUrl(config.urls.manifest, "https://example.com/atlas/"),
+    "https://example.com/release/v1/manifest.json"
+  );
+});
+
+test("loadAtlasConfig falls back to built-in relative defaults on offline/error/malformed JSON", async () => {
   const cases = [
     ["network error", async () => { throw new Error("offline"); }],
     ["http 404", async () => ({ ok: false, status: 404, headers: { get: () => null }, json: async () => ({}) })],
@@ -206,6 +366,6 @@ test("loadAtlasConfig falls back to built-in defaults on offline/error/malformed
   for (const [label, fn] of cases) {
     const { loadAtlasConfig } = loadAppForConfig(fn);
     const loaded = await loadAtlasConfig("./atlas.config.json");
-    assert.deepEqual(JSON.parse(JSON.stringify(loaded)), config, `fallback mismatch for case: ${label}`);
+    assert.deepEqual(JSON.parse(JSON.stringify(loaded)), builtInDefaultConfig, `fallback mismatch for case: ${label}`);
   }
 });
