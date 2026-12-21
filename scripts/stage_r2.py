@@ -1,4 +1,4 @@
-"""Publish a verified Frontier export to the dedicated R2 staging bucket only."""
+"""Publish a verified Frontier export to an allowed R2 snapshot bucket."""
 import argparse
 import hashlib
 import json
@@ -12,13 +12,17 @@ from botocore.config import Config
 from stage_retained import digest, files
 
 BUCKET = "frontier-math-snapshots-staging"
+PROD_BUCKET = "frontier-math-snapshots-prod"
+ALLOWED_BUCKETS = (BUCKET, PROD_BUCKET)
 POINTER = "manifest.json"
 LIMIT = 8_000_000_000
 
 
-def publish(client, root, expected, budget, apply=False):
-    if not 0 < budget <= LIMIT:
-        raise ValueError("budget must be positive and within the staging limit")
+def publish(client, root, expected, budget, apply=False, bucket=BUCKET, limit=LIMIT):
+    if bucket not in ALLOWED_BUCKETS:
+        raise ValueError(f"unsupported bucket {bucket}")
+    if not 0 < budget <= limit:
+        raise ValueError("budget must be positive and within the bucket limit")
     raw = (root / POINTER).read_bytes()
     sid = json.loads(raw)["snapshot_id"]
     entries = {}
@@ -31,12 +35,12 @@ def publish(client, root, expected, budget, apply=False):
     if entries[f"snapshots/{sid}/manifest.json"][1] != hashlib.sha256(raw).hexdigest():
         raise ValueError("local pointer changed")
 
-    pages = client.get_paginator("list_objects_v2").paginate(Bucket=BUCKET)
+    pages = client.get_paginator("list_objects_v2").paginate(Bucket=bucket)
     existing = {x["Key"]: x["Size"] for page in pages for x in page.get("Contents", [])}
     condition = {"IfNoneMatch": "*"}
     current = "empty"
     if POINTER in existing:
-        previous = client.get_object(Bucket=BUCKET, Key=POINTER)
+        previous = client.get_object(Bucket=bucket, Key=POINTER)
         current = json.loads(previous["Body"].read())["snapshot_id"]
         condition = {"IfMatch": previous["ETag"]}
     if expected != current:
@@ -44,7 +48,7 @@ def publish(client, root, expected, budget, apply=False):
     planned = {**existing, **{k: v[0] for k, v in entries.items()}, POINTER: len(raw)}
     size = sum(planned.values())
     if size > budget:
-        raise ValueError(f"need {size} bytes, staging budget {budget}")
+        raise ValueError(f"need {size} bytes, bucket budget {budget}")
     print(f"{current} -> {sid}, {size} bytes retained, {len(entries.keys() - existing.keys())} new objects")
     if not apply:
         return
@@ -52,28 +56,32 @@ def publish(client, root, expected, budget, apply=False):
     for key, (length, sha) in entries.items():
         if key not in existing:
             with (root / key).open("rb") as body:
-                client.put_object(Bucket=BUCKET, Key=key, Body=body, ContentLength=length,
+                client.put_object(Bucket=bucket, Key=key, Body=body, ContentLength=length,
                                   IfNoneMatch="*", ContentType="application/octet-stream")
-        obj = client.get_object(Bucket=BUCKET, Key=key)
+        obj = client.get_object(Bucket=bucket, Key=key)
         check = hashlib.sha256()
         with obj["Body"] as stream:
             while chunk := stream.read(1024 * 1024):
                 check.update(chunk)
         if obj["ContentLength"] != length or check.hexdigest() != sha:
             raise ValueError(f"remote mismatch {key}")
-    client.put_object(Bucket=BUCKET, Key=POINTER, Body=raw, ContentType="application/json",
+    client.put_object(Bucket=bucket, Key=POINTER, Body=raw, ContentType="application/json",
                       CacheControl="no-cache", **condition)
-    if client.get_object(Bucket=BUCKET, Key=POINTER)["Body"].read() != raw:
+    if client.get_object(Bucket=bucket, Key=POINTER)["Body"].read() != raw:
         raise ValueError("pointer readback mismatch")
-    print(f"verified staging pointer {sid}")
+    print(f"verified pointer {sid} in {bucket}")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root", type=Path)
     parser.add_argument("--expected", required=True, help="previous snapshot ID or empty")
-    parser.add_argument("--budget", required=True, type=int, help="available staging bucket bytes")
-    parser.add_argument("--apply", action="store_true", help="write objects and switch staging pointer")
+    parser.add_argument("--budget", required=True, type=int, help="available bucket bytes")
+    parser.add_argument("--bucket", default=BUCKET, choices=ALLOWED_BUCKETS,
+                        help="target R2 snapshot bucket")
+    parser.add_argument("--limit", default=LIMIT, type=int,
+                        help="maximum allowed bucket byte limit")
+    parser.add_argument("--apply", action="store_true", help="write objects and switch pointer")
     args = parser.parse_args()
     account = os.environ["R2_ACCOUNT_ID"]
     if not re.fullmatch("[a-f0-9]{32}", account):

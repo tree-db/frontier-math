@@ -1,0 +1,442 @@
+from datetime import datetime, timedelta, timezone
+import hashlib
+import json
+from pathlib import Path
+import tempfile
+import unittest
+
+import boto3
+from moto import mock_aws
+
+from gc_r2 import gc, load_protected_keys
+from stage_r2 import POINTER, PROD_BUCKET
+
+
+def make_snapshot(sid, segments, created_at_utc=None):
+    """Build manifest bytes, meta bytes, and segment entries for a snapshot."""
+    meta = f"meta-{sid}".encode()
+    remote_segments = []
+    objects = {}
+    for name, data in segments:
+        sha = hashlib.sha256(data).hexdigest()
+        key = f"objects/{sha[:2]}/{sha}/{name}"
+        remote_segments.append({
+            "sha256": sha,
+            "bytes": len(data),
+            "path": name,
+            "object_key": key,
+        })
+        objects[key] = data
+    doc = {
+        "schema_version": 1,
+        "snapshot_id": sid,
+        "meta_file": f"snapshots/{sid}/meta.tar.zst",
+        "meta_bytes": len(meta),
+        "meta_sha256": hashlib.sha256(meta).hexdigest(),
+        "remote_segments": remote_segments,
+    }
+    if created_at_utc is not None:
+        doc["created_at_utc"] = created_at_utc
+    manifest = json.dumps(doc).encode()
+    return manifest, meta, objects
+
+
+class _AgedPaginator:
+    def __init__(self, real_paginator, overrides, default_time):
+        self._real = real_paginator
+        self._overrides = overrides
+        self._default_time = default_time
+
+    def paginate(self, **kwargs):
+        for page in self._real.paginate(**kwargs):
+            contents = []
+            for item in page.get("Contents", []):
+                entry = dict(item)
+                entry["LastModified"] = self._overrides.get(item["Key"], self._default_time)
+                contents.append(entry)
+            updated = dict(page)
+            updated["Contents"] = contents
+            yield updated
+
+
+def _wrap_last_modified(client, overrides, default_time):
+    real_get_paginator = client.get_paginator
+
+    def get_paginator(operation_name):
+        paginator = real_get_paginator(operation_name)
+        if operation_name == "list_objects_v2":
+            return _AgedPaginator(paginator, overrides, default_time)
+        return paginator
+
+    client.get_paginator = get_paginator
+
+
+@mock_aws
+class GcR2Tests(unittest.TestCase):
+    def setUp(self):
+        self.now = datetime(2026, 4, 15, 12, 0, 0, tzinfo=timezone.utc)
+        self.s3 = boto3.client("s3", region_name="us-east-1")
+        self.s3.create_bucket(Bucket=PROD_BUCKET)
+        self.times = {}
+
+    def put_snapshot(self, sid, segments, created_at_utc=None, last_modified=None, make_active=False):
+        manifest, meta, objects = make_snapshot(sid, segments, created_at_utc=created_at_utc)
+        manifest_key = f"snapshots/{sid}/manifest.json"
+        meta_key = f"snapshots/{sid}/meta.tar.zst"
+        self.s3.put_object(Bucket=PROD_BUCKET, Key=manifest_key, Body=manifest)
+        self.s3.put_object(Bucket=PROD_BUCKET, Key=meta_key, Body=meta)
+        if last_modified is not None:
+            self.times[manifest_key] = last_modified
+            self.times[meta_key] = last_modified
+        for key, data in objects.items():
+            self.s3.put_object(Bucket=PROD_BUCKET, Key=key, Body=data)
+            if last_modified is not None:
+                self.times[key] = last_modified
+        if make_active:
+            self.s3.put_object(Bucket=PROD_BUCKET, Key=POINTER, Body=manifest)
+            if last_modified is not None:
+                self.times[POINTER] = last_modified
+        return manifest, meta, objects
+
+    def list_keys(self):
+        resp = self.s3.list_objects_v2(Bucket=PROD_BUCKET)
+        return {item["Key"] for item in resp.get("Contents", [])}
+
+    def test_1_dry_run_reports_exact_plan_and_deletes_zero(self):
+        old_time = self.now - timedelta(days=10)
+        new_time = self.now - timedelta(days=1)
+        _, _, old_objs = self.put_snapshot(
+            "OLD", [("value-l0-1.log", b"old-only")],
+            created_at_utc=old_time.isoformat().replace("+00:00", "Z"),
+            last_modified=old_time,
+        )
+        self.put_snapshot(
+            "PREV", [("value-l0-1.log", b"prev-data")],
+            created_at_utc=(self.now - timedelta(days=8)).isoformat().replace("+00:00", "Z"),
+            last_modified=self.now - timedelta(days=8),
+        )
+        self.put_snapshot(
+            "ACTIVE", [("value-l0-1.log", b"active-data")],
+            created_at_utc=new_time.isoformat().replace("+00:00", "Z"),
+            last_modified=new_time,
+            make_active=True,
+        )
+        _wrap_last_modified(self.s3, self.times, self.now)
+        before = self.list_keys()
+        plan = gc(self.s3, PROD_BUCKET, grace_days=7, apply=False, now=self.now)
+        self.assertEqual(plan["active"], "ACTIVE")
+        self.assertEqual(plan["kept_snapshots"], ["ACTIVE", "PREV"])
+        self.assertEqual(plan["dropped_snapshots"], ["OLD"])
+        self.assertEqual(
+            plan["delete_snapshot_keys"],
+            ["snapshots/OLD/manifest.json", "snapshots/OLD/meta.tar.zst"],
+        )
+        self.assertEqual(plan["delete_object_keys"], sorted(old_objs.keys()))
+        self.assertFalse(plan["applied"])
+        self.assertEqual(self.list_keys(), before)
+
+    def test_2_rapid_three_build_keeps_active_previous_and_grace_deletes_fourth_in_order(self):
+        old_time = self.now - timedelta(days=12)
+        t3 = self.now - timedelta(hours=3)
+        t2 = self.now - timedelta(hours=2)
+        t1 = self.now - timedelta(hours=1)
+        _, _, old_objs = self.put_snapshot(
+            "SNAPD", [("value-l0-1.log", b"snapd-data")],
+            created_at_utc=old_time.isoformat().replace("+00:00", "Z"),
+            last_modified=old_time,
+        )
+        self.put_snapshot(
+            "SNAPC", [("value-l0-1.log", b"snapc-data")],
+            created_at_utc=t3.isoformat().replace("+00:00", "Z"),
+            last_modified=t3,
+        )
+        self.put_snapshot(
+            "SNAPB", [("value-l0-1.log", b"snapb-data")],
+            created_at_utc=t2.isoformat().replace("+00:00", "Z"),
+            last_modified=t2,
+        )
+        self.put_snapshot(
+            "SNAPA", [("value-l0-1.log", b"snapa-data")],
+            created_at_utc=t1.isoformat().replace("+00:00", "Z"),
+            last_modified=t1,
+            make_active=True,
+        )
+        _wrap_last_modified(self.s3, self.times, self.now)
+
+        deleted_order = []
+        real_delete = self.s3.delete_objects
+
+        def record_delete(**kwargs):
+            deleted_order.append([obj["Key"] for obj in kwargs["Delete"]["Objects"]])
+            return real_delete(**kwargs)
+
+        self.s3.delete_objects = record_delete
+        plan = gc(self.s3, PROD_BUCKET, grace_days=7, apply=True, now=self.now)
+        self.assertEqual(plan["kept_snapshots"], ["SNAPA", "SNAPB", "SNAPC"])
+        self.assertEqual(plan["dropped_snapshots"], ["SNAPD"])
+        self.assertEqual(len(deleted_order), 2)
+        self.assertEqual(
+            deleted_order[0],
+            ["snapshots/SNAPD/manifest.json", "snapshots/SNAPD/meta.tar.zst"],
+        )
+        self.assertEqual(deleted_order[1], sorted(old_objs.keys()))
+        remaining = self.list_keys()
+        for key in deleted_order[0] + deleted_order[1]:
+            self.assertNotIn(key, remaining)
+
+    def test_3_unreferenced_young_object_kept_for_inflight_safety(self):
+        new_time = self.now - timedelta(days=1)
+        old_time = self.now - timedelta(days=10)
+        self.put_snapshot(
+            "ACTIVE", [("value-l0-1.log", b"active")],
+            created_at_utc=new_time.isoformat().replace("+00:00", "Z"),
+            last_modified=new_time,
+            make_active=True,
+        )
+        young_sha = hashlib.sha256(b"inflight").hexdigest()
+        young_key = f"objects/{young_sha[:2]}/{young_sha}/value-l0-9.log"
+        old_sha = hashlib.sha256(b"stale").hexdigest()
+        old_key = f"objects/{old_sha[:2]}/{old_sha}/value-l0-8.log"
+        self.s3.put_object(Bucket=PROD_BUCKET, Key=young_key, Body=b"inflight")
+        self.s3.put_object(Bucket=PROD_BUCKET, Key=old_key, Body=b"stale")
+        self.times[young_key] = self.now - timedelta(hours=12)
+        self.times[old_key] = old_time
+        _wrap_last_modified(self.s3, self.times, self.now)
+
+        plan = gc(self.s3, PROD_BUCKET, grace_days=7, apply=True, now=self.now)
+        self.assertEqual(plan["delete_object_keys"], [old_key])
+        remaining = self.list_keys()
+        self.assertIn(young_key, remaining)
+        self.assertNotIn(old_key, remaining)
+
+    def test_4_shared_deduplicated_object_referenced_by_previous_is_kept(self):
+        old_time = self.now - timedelta(days=14)
+        mid_time = self.now - timedelta(days=10)
+        new_time = self.now - timedelta(days=1)
+        shared = b"shared-segment"
+        _, _, old_objs = self.put_snapshot(
+            "OLD", [("value-l0-1.log", shared), ("value-l0-2.log", b"old-unique")],
+            created_at_utc=old_time.isoformat().replace("+00:00", "Z"),
+            last_modified=old_time,
+        )
+        shared_key = [k for k in old_objs if k.endswith("value-l0-1.log")][0]
+        old_unique_key = [k for k in old_objs if k.endswith("value-l0-2.log")][0]
+        self.put_snapshot(
+            "PREV", [("value-l0-1.log", shared)],
+            created_at_utc=mid_time.isoformat().replace("+00:00", "Z"),
+            last_modified=mid_time,
+        )
+        self.put_snapshot(
+            "ACTIVE", [("value-l0-3.log", b"active-only")],
+            created_at_utc=new_time.isoformat().replace("+00:00", "Z"),
+            last_modified=new_time,
+            make_active=True,
+        )
+        # Keep the shared object aged past grace_days to prove keep_keys protects it.
+        self.times[shared_key] = old_time
+        _wrap_last_modified(self.s3, self.times, self.now)
+
+        plan = gc(self.s3, PROD_BUCKET, grace_days=7, apply=True, now=self.now)
+        self.assertEqual(plan["delete_object_keys"], [old_unique_key])
+        self.assertIn(shared_key, self.list_keys())
+
+    def test_5_protect_keys_from_list_and_manifest_and_fail_closed(self):
+        old_time = self.now - timedelta(days=15)
+        new_time = self.now - timedelta(days=1)
+        legacy_manifest, _, legacy_objs = self.put_snapshot(
+            "LEGACY", [("value-l0-1.log", b"legacy-data")],
+            created_at_utc=old_time.isoformat().replace("+00:00", "Z"),
+            last_modified=old_time,
+        )
+        self.put_snapshot(
+            "PREV", [("value-l0-1.log", b"prev-data")],
+            created_at_utc=(self.now - timedelta(days=9)).isoformat().replace("+00:00", "Z"),
+            last_modified=self.now - timedelta(days=9),
+        )
+        self.put_snapshot(
+            "ACTIVE", [("value-l0-1.log", b"active-data")],
+            created_at_utc=new_time.isoformat().replace("+00:00", "Z"),
+            last_modified=new_time,
+            make_active=True,
+        )
+        _wrap_last_modified(self.s3, self.times, self.now)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            key_list_path = tmp_path / "keys.json"
+            legacy_keys = [
+                "snapshots/LEGACY/manifest.json",
+                "snapshots/LEGACY/meta.tar.zst",
+                *legacy_objs.keys(),
+            ]
+            key_list_path.write_text(json.dumps(legacy_keys), encoding="utf-8")
+            protected_from_list = load_protected_keys(key_list_path)
+            plan_list = gc(
+                self.s3, PROD_BUCKET, grace_days=7,
+                protect_keys=protected_from_list, apply=True, now=self.now,
+            )
+            self.assertEqual(plan_list["delete_snapshot_keys"], [])
+            self.assertEqual(plan_list["delete_object_keys"], [])
+            for key in legacy_keys:
+                self.assertIn(key, self.list_keys())
+
+            manifest_path = tmp_path / "legacy-manifest.json"
+            manifest_path.write_bytes(legacy_manifest)
+            protected_from_manifest = load_protected_keys(manifest_path)
+            self.assertEqual(protected_from_manifest, set(legacy_keys))
+            plan_manifest = gc(
+                self.s3, PROD_BUCKET, grace_days=7,
+                protect_keys=protected_from_manifest, apply=True, now=self.now,
+            )
+            self.assertEqual(plan_manifest["delete_snapshot_keys"], [])
+            self.assertEqual(plan_manifest["delete_object_keys"], [])
+
+            with self.assertRaises(ValueError):
+                load_protected_keys(tmp_path / "missing.json")
+            bad_path = tmp_path / "bad.json"
+            bad_path.write_text("{not-json", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                load_protected_keys(bad_path)
+            bad_list = tmp_path / "bad-list.json"
+            bad_list.write_text(json.dumps([123]), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                load_protected_keys(bad_list)
+
+    def test_6_site_and_root_manifest_never_deleted(self):
+        old_time = self.now - timedelta(days=20)
+        self.s3.put_object(Bucket=PROD_BUCKET, Key="_site/index.html", Body=b"<html></html>")
+        self.times["_site/index.html"] = old_time
+        self.put_snapshot(
+            "OLD", [("value-l0-1.log", b"old")],
+            created_at_utc=old_time.isoformat().replace("+00:00", "Z"),
+            last_modified=old_time,
+        )
+        self.put_snapshot(
+            "ACTIVE", [("value-l0-1.log", b"active")],
+            created_at_utc=old_time.isoformat().replace("+00:00", "Z"),
+            last_modified=old_time,
+            make_active=True,
+        )
+        self.times[POINTER] = old_time
+        _wrap_last_modified(self.s3, self.times, self.now)
+
+        gc(self.s3, PROD_BUCKET, grace_days=7, apply=True, now=self.now)
+        remaining = self.list_keys()
+        self.assertIn("_site/index.html", remaining)
+        self.assertIn(POINTER, remaining)
+
+    def test_7_missing_or_corrupt_manifests_fail_closed_with_zero_deletions(self):
+        old_time = self.now - timedelta(days=20)
+        _wrap_last_modified(self.s3, self.times, self.now)
+        with self.assertRaises(ValueError):
+            gc(self.s3, PROD_BUCKET, grace_days=7, apply=True, now=self.now)
+
+        self.put_snapshot(
+            "ACTIVE", [("value-l0-1.log", b"active")],
+            created_at_utc=old_time.isoformat().replace("+00:00", "Z"),
+            last_modified=old_time,
+            make_active=True,
+        )
+        self.s3.put_object(Bucket=PROD_BUCKET, Key=POINTER, Body=b"{bad")
+        with self.assertRaises(ValueError):
+            gc(self.s3, PROD_BUCKET, grace_days=7, apply=True, now=self.now)
+
+        # Restore valid root pointer, corrupt a secondary snapshot manifest.
+        valid_manifest, _, _ = make_snapshot(
+            "ACTIVE", [("value-l0-1.log", b"active")],
+            created_at_utc=old_time.isoformat().replace("+00:00", "Z"),
+        )
+        self.s3.put_object(Bucket=PROD_BUCKET, Key=POINTER, Body=valid_manifest)
+        self.s3.put_object(
+            Bucket=PROD_BUCKET,
+            Key="snapshots/BADSNAP/manifest.json",
+            Body=json.dumps({"schema_version": 2, "snapshot_id": "BADSNAP"}).encode(),
+        )
+        before = self.list_keys()
+        with self.assertRaises(ValueError):
+            gc(self.s3, PROD_BUCKET, grace_days=7, apply=True, now=self.now)
+        self.assertEqual(self.list_keys(), before)
+
+    def test_8_max_bytes_deduplicated_and_protects_pinned_and_young_objects(self):
+        t_old = self.now - timedelta(days=10)
+        t_mid = self.now - timedelta(days=2)
+        t_new = self.now - timedelta(days=1)
+        shared = b"S" * 100
+        old_unique = b"O" * 100
+        # Case A: aged third snapshot trimmed by max_bytes -> Phase 1 & Phase 2 reclaim.
+        _, _, old_objs = self.put_snapshot(
+            "OLD", [("value-l0-1.log", shared), ("value-l0-2.log", old_unique)],
+            created_at_utc=t_old.isoformat().replace("+00:00", "Z"),
+            last_modified=t_old,
+        )
+        old_unique_key = [k for k in old_objs if k.endswith("value-l0-2.log")][0]
+        self.put_snapshot(
+            "PREV", [("value-l0-1.log", shared)],
+            created_at_utc=t_mid.isoformat().replace("+00:00", "Z"),
+            last_modified=t_mid,
+        )
+        self.put_snapshot(
+            "ACTIVE", [("value-l0-1.log", shared)],
+            created_at_utc=t_new.isoformat().replace("+00:00", "Z"),
+            last_modified=t_new,
+            make_active=True,
+        )
+        # Keep a young third snapshot within grace_days so max_bytes actually triggers trimming.
+        t_young3 = self.now - timedelta(days=3)
+        young3_unique = b"Y" * 100
+        _, _, young3_objs = self.put_snapshot(
+            "YOUNG3", [("value-l0-1.log", shared), ("value-l0-3.log", young3_unique)],
+            created_at_utc=t_young3.isoformat().replace("+00:00", "Z"),
+            last_modified=t_young3,
+        )
+        young3_unique_key = [k for k in young3_objs if k.endswith("value-l0-3.log")][0]
+        _wrap_last_modified(self.s3, self.times, self.now)
+
+        # Compute exact deduplicated size of {ACTIVE, PREV}.
+        pinned_keys = {
+            "snapshots/ACTIVE/manifest.json",
+            "snapshots/ACTIVE/meta.tar.zst",
+            "snapshots/PREV/manifest.json",
+            "snapshots/PREV/meta.tar.zst",
+            [k for k in old_objs if k.endswith("value-l0-1.log")][0],
+        }
+        listing = {
+            x["Key"]: x["Size"]
+            for x in self.s3.list_objects_v2(Bucket=PROD_BUCKET)["Contents"]
+        }
+        pinned_bytes = sum(listing[k] for k in pinned_keys)
+
+        # Fail closed if max_bytes is below {ACTIVE, PREV}.
+        with self.assertRaisesRegex(ValueError, "WARNING"):
+            gc(self.s3, PROD_BUCKET, grace_days=7, max_bytes=pinned_bytes - 1, apply=True, now=self.now)
+
+        # Trim YOUNG3 (young object stays protected while snapshot manifest/meta are removed)
+        # and OLD (aged object is reclaimed in Phase 2).
+        plan = gc(self.s3, PROD_BUCKET, grace_days=7, max_bytes=pinned_bytes, apply=True, now=self.now)
+        self.assertEqual(plan["kept_snapshots"], ["ACTIVE", "PREV"])
+        self.assertEqual(plan["dropped_snapshots"], ["YOUNG3", "OLD"])
+        self.assertIn(old_unique_key, plan["delete_object_keys"])
+        self.assertNotIn(young3_unique_key, plan["delete_object_keys"])
+        remaining = self.list_keys()
+        self.assertIn(young3_unique_key, remaining)
+        self.assertNotIn(old_unique_key, remaining)
+        self.assertNotIn("snapshots/YOUNG3/manifest.json", remaining)
+        self.assertNotIn("snapshots/OLD/manifest.json", remaining)
+
+    def test_9_last_modified_fallback_when_created_at_utc_omitted(self):
+        t_oldest = self.now - timedelta(days=15)
+        t_middle = self.now - timedelta(days=12)
+        t_newest = self.now - timedelta(days=9)
+        # Omit created_at_utc on all snapshots; names intentionally do NOT match chronological order.
+        self.put_snapshot("ZZZOLD", [("value-l0-1.log", b"z")], last_modified=t_oldest)
+        self.put_snapshot("AAAPREV", [("value-l0-1.log", b"a")], last_modified=t_middle)
+        self.put_snapshot("MMMACTIVE", [("value-l0-1.log", b"m")], last_modified=t_newest, make_active=True)
+        _wrap_last_modified(self.s3, self.times, self.now)
+
+        plan = gc(self.s3, PROD_BUCKET, grace_days=7, apply=False, now=self.now)
+        self.assertEqual(plan["kept_snapshots"], ["MMMACTIVE", "AAAPREV"])
+        self.assertEqual(plan["dropped_snapshots"], ["ZZZOLD"])
+
+
+if __name__ == "__main__":
+    unittest.main()
