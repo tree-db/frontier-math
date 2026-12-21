@@ -230,6 +230,39 @@ jobs:
           )"
           echo "Current R2 prod manifest snapshot_id: ${CUR}"
           if [ "${CUR}" != "empty" ]; then
+            CUR="${CUR}" python3 -B - <<'PY'
+          import os
+          import sys
+          import boto3
+          from botocore.config import Config
+          from botocore.exceptions import ClientError
+
+          sys.path.insert(0, "scripts")
+          import stage_r2
+
+          account = os.environ["R2_ACCOUNT_ID"]
+          bucket = "frontier-math-snapshots-prod"
+          cur = os.environ["CUR"]
+          s3 = boto3.client(
+              "s3",
+              region_name="auto",
+              endpoint_url=f"https://{account}.r2.cloudflarestorage.com",
+              aws_access_key_id=os.environ["R2_ACCESS_KEY_ID"],
+              aws_secret_access_key=os.environ["R2_SECRET_ACCESS_KEY"],
+              config=Config(
+                  request_checksum_calculation="when_required",
+                  response_checksum_validation="when_required",
+              ),
+          )
+          existing = {}
+          try:
+              s3.head_object(Bucket=bucket, Key=stage_r2.PREVIOUS_POINTER)
+              existing[stage_r2.PREVIOUS_POINTER] = 1
+          except ClientError as exc:
+              if exc.response.get("Error", {}).get("Code") not in ("NoSuchKey", "404"):
+                  raise
+          stage_r2._reconcile_pending(s3, bucket, cur, existing)
+          PY
             python3 -B scripts/gc_r2.py \
               --bucket frontier-math-snapshots-prod \
               --grace-days 3 \
