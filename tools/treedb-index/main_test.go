@@ -715,8 +715,8 @@ func TestSkillMD_StaticContract(t *testing.T) {
 	}
 
 	// 5. Streaming MCP & --remote documentation contract.
-	if !strings.Contains(content, "treedb-index mcp --remote https://math.treedb.dev/release/manifest.json") {
-		t.Fatalf("SKILL.md must document 'treedb-index mcp --remote https://math.treedb.dev/release/manifest.json'")
+	if !strings.Contains(content, "treedb-index mcp --remote https://math.treedb.dev/release/v1/manifest.json") {
+		t.Fatalf("SKILL.md must document 'treedb-index mcp --remote https://math.treedb.dev/release/v1/manifest.json'")
 	}
 	if !strings.Contains(content, `"mcpServers"`) || !strings.Contains(content, `"frontier-math-treedb"`) {
 		t.Fatalf("SKILL.md must include mcp_config.json snippet for frontier-math-treedb")

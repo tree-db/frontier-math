@@ -43,7 +43,7 @@ Install or run directly from `@main` (prefer unpacking the release archive once 
 
 ```sh
 # 1. Fetch and unpack the latest TreeDB release pack once (fast repeated queries via --db)
-curl -fsSL https://github.com/snissn/frontier-math/releases/download/treedb-index-latest/formal-papers-treedb.tar.gz \
+curl -fsSL https://github.com/tree-db/frontier-math/releases/download/treedb-index-latest/formal-papers-treedb.tar.gz \
   -o /tmp/formal-papers-treedb.tar.gz
 mkdir -p /tmp/frontier-math-db
 tar -xzf /tmp/formal-papers-treedb.tar.gz -C /tmp/frontier-math-db
@@ -109,7 +109,7 @@ Install the binary once (`go install github.com/snissn/frontier-math/tools/treed
       "args": [
         "mcp",
         "--remote",
-        "https://math.treedb.dev/release/manifest.json"
+        "https://math.treedb.dev/release/v1/manifest.json"
       ]
     }
   }
@@ -122,22 +122,22 @@ Exposed MCP tools: `frontier_math_search`, `frontier_math_get_decl`, `frontier_m
 
 ```sh
 # Start the stdio MCP server directly over HTTP 206 Range streaming (defaults to math.treedb.dev)
-treedb-index mcp --remote https://math.treedb.dev/release/manifest.json
+treedb-index mcp --remote https://math.treedb.dev/release/v1/manifest.json
 
 # Query or inspect corpus stats without downloading the full release pack (--remote caches blocks locally)
-treedb-index stats --remote https://math.treedb.dev/release/manifest.json
-treedb-index query --remote https://math.treedb.dev/release/manifest.json --q "Prime Geodesic Theorem" --semantic --limit 10
-treedb-index author --remote https://math.treedb.dev/release/manifest.json --norm "ikuya kaneko"
+treedb-index stats --remote https://math.treedb.dev/release/v1/manifest.json
+treedb-index query --remote https://math.treedb.dev/release/v1/manifest.json --q "Prime Geodesic Theorem" --semantic --limit 10
+treedb-index author --remote https://math.treedb.dev/release/v1/manifest.json --norm "ikuya kaneko"
 ```
 
 ### Direct Static Object-Store, Manifest & WASM Assets
 
-- Live Manifest JSON: `https://math.treedb.dev/release/manifest.json`
-- B+Tree Metadata Pack (~500 KiB): `https://math.treedb.dev/release/formal-papers-meta.tar.gz`
-- Range-Served Value/Leaf Segments: `https://math.treedb.dev/release/segments/<path>` (enumerated in `manifest.json` under `remote_segments`)
-- SHA-256 Checksums: `https://math.treedb.dev/release/SHA256SUMS`
+- Live Manifest JSON: `https://math.treedb.dev/release/v1/manifest.json`
+- B+Tree Metadata Pack (~440 KiB, zstd): `https://math.treedb.dev/release/v1/snapshots/<snapshot_id>/meta.tar.zst` (named by `meta_file` in `manifest.json`)
+- Range-Served Value/Leaf Segments: `https://math.treedb.dev/release/v1/objects/<prefix>/<sha256>/<file>` (named by `object_key` under `remote_segments` in `manifest.json`)
+- SHA-256 Checksums: inline `meta_sha256` and per-segment `sha256` fields in `manifest.json`
 - Browser WASM Engine: `https://math.treedb.dev/wasm/treedb.wasm`
-- Upstream Index Repository: `https://github.com/snissn/frontier-math`
+- Upstream Index Repository: `https://github.com/tree-db/frontier-math`
 
 ## 4. Seven-Step Mathematical Research Workflow
 
