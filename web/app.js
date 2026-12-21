@@ -784,7 +784,7 @@
     if (!appVersion.baseline.etag && current.etag) {
       appVersion.baseline.etag = current.etag;
     }
-    if (!appVersion.baseline.lastModified && current.lastModified) {
+    if (current.lastModified) {
       appVersion.baseline.lastModified = current.lastModified;
     }
   }

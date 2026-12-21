@@ -489,3 +489,25 @@ test("incomparable validator does not contaminate baseline (L1 -> E2 -> E2/L2)",
   assert.equal(app.getReloadCount(), 0);
   assert.deepEqual(app.consoleErrors, []);
 });
+
+test("matching ETag refreshes stored Last-Modified for later fallback (E1/L1 -> E1/L2 -> L2)", async () => {
+  const app = loadApp({
+    headResponses: [
+      { ok: true, status: 200, headers: makeHeaders({ ETag: '"e1"', "Last-Modified": "Mon, 01 Jan 2026 00:00:00 GMT" }) },
+      { ok: true, status: 200, headers: makeHeaders({ ETag: '"e1"', "Last-Modified": "Tue, 02 Jan 2026 00:00:00 GMT" }) },
+      { ok: true, status: 200, headers: makeHeaders({ "Last-Modified": "Tue, 02 Jan 2026 00:00:00 GMT" }) },
+    ],
+  });
+  await flushMicrotasks(20);
+  assert.equal(app.getEl("app-update-banner").hidden, true);
+
+  // Matching ETag updates stored Last-Modified to L2 without showing banner.
+  await app.triggerVisibilityRefresh();
+  assert.equal(app.getEl("app-update-banner").hidden, true);
+
+  // Subsequent L2-only response matches refreshed Last-Modified and stays hidden.
+  await app.triggerVisibilityRefresh();
+  assert.equal(app.getEl("app-update-banner").hidden, true);
+  assert.equal(app.getReloadCount(), 0);
+  assert.deepEqual(app.consoleErrors, []);
+});
