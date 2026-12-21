@@ -793,6 +793,12 @@ end PaperLib.Algebra.Lie
 	if ctrSearch1.IsError {
 		t.Fatalf("search-g1 error: %+v", ctrSearch1)
 	}
+	var search1Snap struct {
+		SnapshotID string `json:"snapshot_id"`
+	}
+	if err := json.Unmarshal([]byte(ctrSearch1.Content[0].Text), &search1Snap); err != nil || search1Snap.SnapshotID == "" {
+		t.Fatalf("expected snapshot_id in search-g1 response, got %s (err=%v)", ctrSearch1.Content[0].Text, err)
+	}
 
 	// Another tool refreshes the session to eng2.
 	active = eng2
@@ -802,7 +808,43 @@ end PaperLib.Algebra.Lie
 		t.Fatalf("expected stale-ID error after session refresh between search and get_decl, got %+v", ctrStale)
 	}
 
-	// Re-running search on eng2 refreshes the tracked generation and allows the new ID.
+	// An unrelated zero-hit search on eng2 must NOT overwrite lastListEng.
+	resps = runSession(t, swapSrv,
+		`{"jsonrpc":"2.0","id":"search-g2-empty","method":"tools/call","params":{"name":"frontier_math_search","arguments":{"q":"no_such_symbol_anywhere","limit":5}}}`,
+		string(declReq),
+	)
+	if ctrEmpty := decodeToolResult(t, resps[0]); ctrEmpty.IsError {
+		t.Fatalf("search-g2-empty error: %+v", ctrEmpty)
+	}
+	ctrAfterEmpty := decodeToolResult(t, resps[1])
+	if !ctrAfterEmpty.IsError || !strings.Contains(ctrAfterEmpty.Content[0].Text, "snapshot refreshed") {
+		t.Fatalf("expected zero-hit gen2 search not to clear stale-ID protection, got %+v", ctrAfterEmpty)
+	}
+
+	// An unrelated non-zero-hit search on eng2 runs; passing gen1's snapshot_id
+	// must STILL reject oldID rather than returning aaa_inserted_before.
+	resps = runSession(t, swapSrv,
+		`{"jsonrpc":"2.0","id":"search-g2-other","method":"tools/call","params":{"name":"frontier_math_search","arguments":{"q":"aaa_inserted_before","limit":5}}}`,
+	)
+	if ctrOther := decodeToolResult(t, resps[0]); ctrOther.IsError {
+		t.Fatalf("search-g2-other error: %+v", ctrOther)
+	}
+	boundOldReq, _ := json.Marshal(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      "bound-old-decl",
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name":      "frontier_math_get_decl",
+			"arguments": map[string]any{"decl_id": oldID, "snapshot_id": search1Snap.SnapshotID},
+		},
+	})
+	resps = runSession(t, swapSrv, string(boundOldReq))
+	ctrBoundOld := decodeToolResult(t, resps[0])
+	if !ctrBoundOld.IsError || !strings.Contains(ctrBoundOld.Content[0].Text, "snapshot refreshed") {
+		t.Fatalf("expected stale-ID error when gen1 snapshot_id is presented on gen2, got %+v", ctrBoundOld)
+	}
+
+	// Re-running search on eng2 returns eng2's snapshot_id and allows the new ID.
 	resps = runSession(t, swapSrv,
 		`{"jsonrpc":"2.0","id":"search-g2","method":"tools/call","params":{"name":"frontier_math_search","arguments":{"q":"LieBialgebra","limit":5}}}`,
 	)
@@ -810,9 +852,15 @@ end PaperLib.Algebra.Lie
 	if ctrSearch2.IsError {
 		t.Fatalf("search-g2 error: %+v", ctrSearch2)
 	}
-	var res2 searchdb.SearchResult
+	var res2 struct {
+		searchdb.SearchResult
+		SnapshotID string `json:"snapshot_id"`
+	}
 	if err := json.Unmarshal([]byte(ctrSearch2.Content[0].Text), &res2); err != nil {
 		t.Fatalf("unmarshal search-g2: %v", err)
+	}
+	if res2.SnapshotID == "" || res2.SnapshotID == search1Snap.SnapshotID {
+		t.Fatalf("expected distinct snapshot_id on gen2, g1=%q g2=%q", search1Snap.SnapshotID, res2.SnapshotID)
 	}
 	newID := res2.Hits[0].ID
 	newDeclReq, _ := json.Marshal(map[string]any{
@@ -821,7 +869,7 @@ end PaperLib.Algebra.Lie
 		"method":  "tools/call",
 		"params": map[string]any{
 			"name":      "frontier_math_get_decl",
-			"arguments": map[string]any{"decl_id": newID},
+			"arguments": map[string]any{"decl_id": newID, "snapshot_id": res2.SnapshotID},
 		},
 	})
 	resps = runSession(t, swapSrv, string(newDeclReq))

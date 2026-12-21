@@ -45,6 +45,26 @@ type Server struct {
 	version     string
 	mu          sync.Mutex
 	lastListEng *searchdb.Engine
+	engTokens   map[*searchdb.Engine]string
+	nextGen     uint64
+}
+
+func (s *Server) snapshotToken(eng *searchdb.Engine) string {
+	if eng == nil {
+		return ""
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.engTokens == nil {
+		s.engTokens = make(map[*searchdb.Engine]string)
+	}
+	if tok, ok := s.engTokens[eng]; ok {
+		return tok
+	}
+	s.nextGen++
+	tok := fmt.Sprintf("gen-%d", s.nextGen)
+	s.engTokens[eng] = tok
+	return tok
 }
 
 func (s *Server) setLastListEngine(eng *searchdb.Engine) {
@@ -473,6 +493,34 @@ func toolJSON(v any) callToolResult {
 	}
 }
 
+func toolJSONWithSnapshot(v any, snapshotID string) callToolResult {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return toolError(fmt.Sprintf("marshal tool result: %v", err))
+	}
+	if snapshotID == "" || len(b) < 2 || b[0] != '{' {
+		return callToolResult{
+			Content: []toolContent{{Type: "text", Text: string(b)}},
+		}
+	}
+	tokJSON, err := json.Marshal(snapshotID)
+	if err != nil {
+		return toolError(fmt.Sprintf("marshal snapshot_id: %v", err))
+	}
+	var out bytes.Buffer
+	out.Grow(len(b) + len(tokJSON) + 18)
+	out.Write(b[:len(b)-1])
+	if len(b) > 2 {
+		out.WriteByte(',')
+	}
+	out.WriteString(`"snapshot_id":`)
+	out.Write(tokJSON)
+	out.WriteByte('}')
+	return callToolResult{
+		Content: []toolContent{{Type: "text", Text: out.String()}},
+	}
+}
+
 func toolError(msg string) callToolResult {
 	return callToolResult{
 		Content: []toolContent{{Type: "text", Text: msg}},
@@ -534,13 +582,16 @@ func (s *Server) callSearch(ctx context.Context, argsRaw []byte) callToolResult 
 	}); err != nil {
 		return toolError(err.Error())
 	}
-	s.setLastListEngine(usedEng)
-	return toolJSON(res)
+	if len(res.Hits) > 0 {
+		s.setLastListEngine(usedEng)
+	}
+	return toolJSONWithSnapshot(res, s.snapshotToken(usedEng))
 }
 
 func (s *Server) callGetDecl(ctx context.Context, argsRaw []byte) callToolResult {
 	var args struct {
-		DeclID json.RawMessage `json:"decl_id"`
+		DeclID     json.RawMessage `json:"decl_id"`
+		SnapshotID string          `json:"snapshot_id"`
 	}
 	if err := json.Unmarshal(argsRaw, &args); err != nil {
 		return toolError(fmt.Sprintf("invalid frontier_math_get_decl arguments: %v", err))
@@ -549,6 +600,7 @@ func (s *Server) callGetDecl(ctx context.Context, argsRaw []byte) callToolResult
 	if err != nil {
 		return toolError(err.Error())
 	}
+	wantSnapshot := strings.TrimSpace(args.SnapshotID)
 	expectedEng := s.getLastListEngine()
 	var (
 		res       *searchdb.DeclDetailResult
@@ -559,7 +611,16 @@ func (s *Server) callGetDecl(ctx context.Context, argsRaw []byte) callToolResult
 		if firstEng == nil {
 			firstEng = eng
 		}
-		if eng != firstEng || (expectedEng != nil && eng != expectedEng) {
+		if eng != firstEng {
+			staleSwap = true
+			return errStaleDeclID
+		}
+		if wantSnapshot != "" {
+			if s.snapshotToken(eng) != wantSnapshot {
+				staleSwap = true
+				return errStaleDeclID
+			}
+		} else if expectedEng != nil && eng != expectedEng {
 			staleSwap = true
 			return errStaleDeclID
 		}
@@ -631,7 +692,7 @@ func (s *Server) callGetModule(ctx context.Context, argsRaw []byte) callToolResu
 		return toolError(fmt.Sprintf("module %q not found", name))
 	}
 	s.setLastListEngine(usedEng)
-	return toolJSON(res)
+	return toolJSONWithSnapshot(res, s.snapshotToken(usedEng))
 }
 
 func (s *Server) callGetPaper(ctx context.Context, argsRaw []byte) callToolResult {
@@ -660,8 +721,10 @@ func (s *Server) callGetPaper(ctx context.Context, argsRaw []byte) callToolResul
 	}); err != nil {
 		return toolError(err.Error())
 	}
-	s.setLastListEngine(usedEng)
-	return toolJSON(res)
+	if len(res.Decls) > 0 {
+		s.setLastListEngine(usedEng)
+	}
+	return toolJSONWithSnapshot(res, s.snapshotToken(usedEng))
 }
 
 func (s *Server) callSearchAuthors(ctx context.Context, argsRaw []byte) callToolResult {
@@ -752,7 +815,8 @@ func toolDefinitions() []toolDefinition {
 				"type":     "object",
 				"required": []string{"decl_id"},
 				"properties": map[string]any{
-					"decl_id": map[string]any{"type": "integer", "minimum": 1, "description": "Positive uint32 declaration ID."},
+					"decl_id":     map[string]any{"type": "integer", "minimum": 1, "description": "Positive uint32 declaration ID."},
+					"snapshot_id": map[string]any{"type": "string", "description": "Optional snapshot_id returned by frontier_math_search, frontier_math_get_module, or frontier_math_get_paper to reject stale IDs after a snapshot refresh."},
 				},
 			},
 		},
