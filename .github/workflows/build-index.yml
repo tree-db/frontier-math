@@ -229,6 +229,13 @@ jobs:
           PY
           )"
           echo "Current R2 prod manifest snapshot_id: ${CUR}"
+          if [ "${CUR}" != "empty" ]; then
+            python3 -B scripts/gc_r2.py \
+              --bucket frontier-math-snapshots-prod \
+              --grace-days 3 \
+              --protect-keys-from cloudflare/legacy-protect-keys.json \
+              --apply
+          fi
           python3 -B scripts/stage_r2.py /tmp/index/release/v1 \
             --bucket frontier-math-snapshots-prod \
             --expected "${CUR}" \
