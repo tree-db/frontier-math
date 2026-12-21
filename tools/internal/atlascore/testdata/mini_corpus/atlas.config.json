@@ -1,0 +1,37 @@
+{
+  "id": "treedb-blog-mini",
+  "name": "TreeDB Engineering Notes (Mini)",
+  "description": "Minimal non-math article corpus fixture verifying atlascore end-to-end.",
+  "site_url": "https://treedb.dev/blog",
+  "repo_url": "https://github.com/snissn/treedb-site",
+  "url_template": "https://treedb.dev/blog/{slug}",
+  "manifest_url": "https://treedb.dev/blog/release/v1/manifest.json",
+  "facets": [
+    {
+      "id": "category",
+      "label": "Category",
+      "description": "Primary article category",
+      "multi": false
+    },
+    {
+      "id": "series",
+      "label": "Series",
+      "description": "Multi-part engineering series",
+      "multi": true
+    }
+  ],
+  "tabs": [
+    {
+      "id": "articles",
+      "label": "Articles",
+      "kind": "search",
+      "path": "/"
+    },
+    {
+      "id": "series",
+      "label": "Series",
+      "kind": "browse",
+      "path": "/series"
+    }
+  ]
+}
