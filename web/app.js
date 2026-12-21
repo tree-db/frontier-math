@@ -2649,6 +2649,9 @@
   async function openDeclRoomById(declId, { skipUrlSync = false } = {}) {
     const id = Number(declId);
     if (!Number.isInteger(id) || id < 1) return;
+    if (dom.declRoomGraphContainer && typeof dom.declRoomGraphContainer._bpCloseFullscreen === "function") {
+      dom.declRoomGraphContainer._bpCloseFullscreen();
+    }
     const seq = ++inspectSeq;
     state.declId = id;
     state.activeDecl = { id, name: `Declaration #${id}` };
@@ -2703,6 +2706,12 @@
 
   function openDeclRoom(hit, { fromPaper = null, randomMeta = null, skipUrlSync = false, preloadedSiblings = null } = {}) {
     if (!hit || !dom.declRoom) return;
+    if (dom.declRoomGraphContainer && typeof dom.declRoomGraphContainer._bpCloseFullscreen === "function") {
+      dom.declRoomGraphContainer._bpCloseFullscreen();
+    }
+    if (dom.paperRoomGraphContainer && typeof dom.paperRoomGraphContainer._bpCloseFullscreen === "function") {
+      dom.paperRoomGraphContainer._bpCloseFullscreen();
+    }
     const seq = ++inspectSeq;
     const numericId = Number(hit.id);
     state.declId = Number.isInteger(numericId) && numericId > 0 ? numericId : 0;
