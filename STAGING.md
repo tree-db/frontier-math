@@ -1,8 +1,14 @@
 # Atlas snapshot staging
 
-Staging uses the Go pseudo-version in tools/go.mod for TreeDB commit
-`de0e9a8ac9c8ec9d8f31d998cb11dd4dd5cd021a`. No release tag or local
+Staging uses `treedb.dev v0.1.24` as pinned in `tools/go.mod`. No local
 checkout is required. Run these checks from the repository root.
+
+Production (`math.treedb.dev`) serves the browser app and WASM bundle from
+Cloudflare Workers Static Assets (`cloudflare/site`, staged without `release/`,
+`test/`, or `CNAME`) and serves canonical snapshot data from R2
+(`frontier-math-snapshots-prod`) under `/release/v1/*`. Automated `main`
+publishes run `scripts/stage_r2.py` followed by grace-window cleanup via
+`scripts/gc_r2.py` (protecting `cloudflare/legacy-protect-keys.json`).
 
 ```sh
 export GOWORK=off

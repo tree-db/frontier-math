@@ -45,4 +45,4 @@ jobs:
           for f in web/*.js; do
             node --check "$f"
           done
-          node --test web/test/worker.test.mjs
+          node --test web/test/worker.test.mjs web/test/version-banner.test.mjs
