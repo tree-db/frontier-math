@@ -34,21 +34,8 @@ export default {
         headers: { Allow: "GET, HEAD" },
       });
     }
-    if (env?.SNAPSHOTS && !url.pathname.includes("..")) {
-      const rel = url.pathname.endsWith("/") ? url.pathname + "index.html" : url.pathname;
-      const key = "_site" + rel;
-      const obj = request.method === "HEAD"
-        ? await env.SNAPSHOTS.head(key)
-        : await env.SNAPSHOTS.get(key);
-      if (obj) {
-        const headers = new Headers();
-        obj.writeHttpMetadata(headers);
-        headers.set("ETag", obj.httpEtag);
-        headers.set("Content-Length", String(obj.size));
-        headers.set("Cache-Control", headers.get("Cache-Control") || "no-cache");
-        headers.set("Access-Control-Allow-Origin", "*");
-        return new Response(request.method === "HEAD" ? null : obj.body, { status: 200, headers });
-      }
+    if (env?.ASSETS) {
+      return env.ASSETS.fetch(request);
     }
     const response = await fetch(origin + url.pathname + url.search, {
       method: request.method,
