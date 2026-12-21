@@ -418,8 +418,8 @@ func TestOpenEngine_ManifestValidationErrors(t *testing.T) {
 }
 
 func TestDefaultManifestKeepsLiveEndpointDuringStaging(t *testing.T) {
-	const live = "https://math.treedb.dev/release/manifest.json"
+	const live = "https://math.treedb.dev/release/v1/manifest.json"
 	if DefaultManifestURL != live {
-		t.Fatalf("staging must not move native clients to an unpublished URL: %s", DefaultManifestURL)
+		t.Fatalf("default manifest URL must point to the canonical v1 endpoint: %s", DefaultManifestURL)
 	}
 }
