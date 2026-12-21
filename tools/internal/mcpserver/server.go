@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/snissn/frontier-math/tools/internal/searchdb"
 )
@@ -36,51 +39,45 @@ var supportedProtocolVersions = map[string]bool{
 	"2025-06-18": true,
 }
 
-var errStaleDeclID = errors.New("snapshot refreshed since declaration IDs were issued; numeric decl_id may have shifted — re-run frontier_math_search, frontier_math_get_module, or frontier_math_get_paper before calling frontier_math_get_decl")
+var errStaleDeclID = errors.New("snapshot refreshed; numeric decl_id may have shifted — re-run frontier_math_search, frontier_math_get_module, or frontier_math_get_paper and pass its snapshot_id to frontier_math_get_decl")
+
+func newInstanceNonce() string {
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err == nil {
+		return hex.EncodeToString(b[:])
+	}
+	return fmt.Sprintf("%d", time.Now().UnixNano())
+}
 
 // Server serves the Frontier Math TreeDB index over MCP JSON-RPC 2.0 stdio.
 type Server struct {
-	read        func(context.Context, func(*searchdb.Engine) error) error
-	name        string
-	version     string
-	mu          sync.Mutex
-	lastListEng *searchdb.Engine
-	engTokens   map[*searchdb.Engine]string
-	nextGen     uint64
+	read          func(context.Context, func(*searchdb.Engine) error) error
+	name          string
+	version       string
+	instanceNonce string
+
+	mu        sync.Mutex
+	curEng    *searchdb.Engine
+	curToken  string
+	nextGen   uint64
+	refreshed bool
 }
 
-func (s *Server) snapshotToken(eng *searchdb.Engine) string {
+func (s *Server) observeEngine(eng *searchdb.Engine) (string, bool) {
 	if eng == nil {
-		return ""
+		return "", false
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.engTokens == nil {
-		s.engTokens = make(map[*searchdb.Engine]string)
+	if eng != s.curEng {
+		if s.curEng != nil {
+			s.refreshed = true
+		}
+		s.curEng = eng
+		s.nextGen++
+		s.curToken = fmt.Sprintf("%s-%d", s.instanceNonce, s.nextGen)
 	}
-	if tok, ok := s.engTokens[eng]; ok {
-		return tok
-	}
-	s.nextGen++
-	tok := fmt.Sprintf("gen-%d", s.nextGen)
-	s.engTokens[eng] = tok
-	return tok
-}
-
-func (s *Server) setLastListEngine(eng *searchdb.Engine) {
-	if eng == nil {
-		return
-	}
-	s.mu.Lock()
-	s.lastListEng = eng
-	s.mu.Unlock()
-}
-
-func (s *Server) getLastListEngine() *searchdb.Engine {
-	s.mu.Lock()
-	eng := s.lastListEng
-	s.mu.Unlock()
-	return eng
+	return s.curToken, s.refreshed
 }
 
 // New creates a new MCP Server backed by eng.
@@ -99,9 +96,10 @@ func New(eng *searchdb.Engine) *Server {
 // snapshot reads can refresh and replay cleanly.
 func NewWithReader(read func(context.Context, func(*searchdb.Engine) error) error) *Server {
 	return &Server{
-		read:    read,
-		name:    "frontier-math-treedb",
-		version: "1.0.0",
+		read:          read,
+		name:          "frontier-math-treedb",
+		version:       "1.0.0",
+		instanceNonce: newInstanceNonce(),
 	}
 }
 
@@ -582,10 +580,8 @@ func (s *Server) callSearch(ctx context.Context, argsRaw []byte) callToolResult 
 	}); err != nil {
 		return toolError(err.Error())
 	}
-	if len(res.Hits) > 0 {
-		s.setLastListEngine(usedEng)
-	}
-	return toolJSONWithSnapshot(res, s.snapshotToken(usedEng))
+	tok, _ := s.observeEngine(usedEng)
+	return toolJSONWithSnapshot(res, tok)
 }
 
 func (s *Server) callGetDecl(ctx context.Context, argsRaw []byte) callToolResult {
@@ -601,7 +597,6 @@ func (s *Server) callGetDecl(ctx context.Context, argsRaw []byte) callToolResult
 		return toolError(err.Error())
 	}
 	wantSnapshot := strings.TrimSpace(args.SnapshotID)
-	expectedEng := s.getLastListEngine()
 	var (
 		res       *searchdb.DeclDetailResult
 		firstEng  *searchdb.Engine
@@ -611,16 +606,17 @@ func (s *Server) callGetDecl(ctx context.Context, argsRaw []byte) callToolResult
 		if firstEng == nil {
 			firstEng = eng
 		}
+		tok, refreshed := s.observeEngine(eng)
 		if eng != firstEng {
 			staleSwap = true
 			return errStaleDeclID
 		}
 		if wantSnapshot != "" {
-			if s.snapshotToken(eng) != wantSnapshot {
+			if tok != wantSnapshot {
 				staleSwap = true
 				return errStaleDeclID
 			}
-		} else if expectedEng != nil && eng != expectedEng {
+		} else if refreshed {
 			staleSwap = true
 			return errStaleDeclID
 		}
@@ -691,8 +687,8 @@ func (s *Server) callGetModule(ctx context.Context, argsRaw []byte) callToolResu
 	if len(res.Decls) == 0 {
 		return toolError(fmt.Sprintf("module %q not found", name))
 	}
-	s.setLastListEngine(usedEng)
-	return toolJSONWithSnapshot(res, s.snapshotToken(usedEng))
+	tok, _ := s.observeEngine(usedEng)
+	return toolJSONWithSnapshot(res, tok)
 }
 
 func (s *Server) callGetPaper(ctx context.Context, argsRaw []byte) callToolResult {
@@ -721,10 +717,8 @@ func (s *Server) callGetPaper(ctx context.Context, argsRaw []byte) callToolResul
 	}); err != nil {
 		return toolError(err.Error())
 	}
-	if len(res.Decls) > 0 {
-		s.setLastListEngine(usedEng)
-	}
-	return toolJSONWithSnapshot(res, s.snapshotToken(usedEng))
+	tok, _ := s.observeEngine(usedEng)
+	return toolJSONWithSnapshot(res, tok)
 }
 
 func (s *Server) callSearchAuthors(ctx context.Context, argsRaw []byte) callToolResult {

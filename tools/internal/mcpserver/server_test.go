@@ -821,13 +821,19 @@ end PaperLib.Algebra.Lie
 		t.Fatalf("expected zero-hit gen2 search not to clear stale-ID protection, got %+v", ctrAfterEmpty)
 	}
 
-	// An unrelated non-zero-hit search on eng2 runs; passing gen1's snapshot_id
-	// must STILL reject oldID rather than returning aaa_inserted_before.
+	// An unrelated non-zero-hit search on eng2 runs; after any refresh:
+	// - omitting snapshot_id MUST return errStaleDeclID,
+	// - passing gen1's snapshot_id MUST return errStaleDeclID.
 	resps = runSession(t, swapSrv,
 		`{"jsonrpc":"2.0","id":"search-g2-other","method":"tools/call","params":{"name":"frontier_math_search","arguments":{"q":"aaa_inserted_before","limit":5}}}`,
+		string(declReq),
 	)
 	if ctrOther := decodeToolResult(t, resps[0]); ctrOther.IsError {
 		t.Fatalf("search-g2-other error: %+v", ctrOther)
+	}
+	ctrOmittedAfterOther := decodeToolResult(t, resps[1])
+	if !ctrOmittedAfterOther.IsError || !strings.Contains(ctrOmittedAfterOther.Content[0].Text, "snapshot refreshed") {
+		t.Fatalf("expected stale-ID error when snapshot_id is omitted after refresh + unrelated nonempty search, got %+v", ctrOmittedAfterOther)
 	}
 	boundOldReq, _ := json.Marshal(map[string]any{
 		"jsonrpc": "2.0",
@@ -883,5 +889,34 @@ end PaperLib.Algebra.Lie
 	}
 	if gotDetail.Decl.Short != "LieBialgebra" {
 		t.Fatalf("expected LieBialgebra after re-search, got %q", gotDetail.Decl.Short)
+	}
+
+	// Case 3: Token issued by server #1 must be rejected by a newly constructed server #2.
+	srv2 := New(eng1)
+	resps = runSession(t, srv2, string(boundOldReq))
+	ctrCrossRestart := decodeToolResult(t, resps[0])
+	if !ctrCrossRestart.IsError || !strings.Contains(ctrCrossRestart.Content[0].Text, "snapshot refreshed") {
+		t.Fatalf("expected server #1 snapshot_id to be rejected by server #2, got %+v", ctrCrossRestart)
+	}
+
+	// Case 4: Repeated refreshes retain only the single curEng pointer (bounded state).
+	engines := []*searchdb.Engine{eng1, eng2, &searchdb.Engine{}, &searchdb.Engine{}, &searchdb.Engine{}}
+	boundedSrv := New(nil)
+	var lastTok string
+	for i, e := range engines {
+		tok, refreshed := boundedSrv.observeEngine(e)
+		if i > 0 && !refreshed {
+			t.Fatalf("expected refreshed=true after swap %d", i)
+		}
+		if tok == lastTok {
+			t.Fatalf("expected distinct token on swap %d, got %q", i, tok)
+		}
+		lastTok = tok
+	}
+	if boundedSrv.curEng != engines[len(engines)-1] {
+		t.Fatalf("expected curEng to track only the latest engine")
+	}
+	if boundedSrv.nextGen != uint64(len(engines)) {
+		t.Fatalf("expected nextGen=%d, got %d", len(engines), boundedSrv.nextGen)
 	}
 }
