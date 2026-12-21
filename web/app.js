@@ -776,17 +776,21 @@
     return { etag, lastModified };
   }
 
+  function mergeValidator(target, current) {
+    if (!target.etag && current.etag) {
+      target.etag = current.etag;
+    }
+    if (current.lastModified) {
+      target.lastModified = current.lastModified;
+    }
+  }
+
   function mergeBaselineValidator(current) {
     if (appVersion.baseline === null) {
       appVersion.baseline = { ...current };
       return;
     }
-    if (!appVersion.baseline.etag && current.etag) {
-      appVersion.baseline.etag = current.etag;
-    }
-    if (current.lastModified) {
-      appVersion.baseline.lastModified = current.lastModified;
-    }
+    mergeValidator(appVersion.baseline, current);
   }
 
   function compareAppVersionValidators(baseline, current) {
@@ -807,11 +811,17 @@
     return { comparable: false, changed: false, key: null };
   }
 
-  function showAppUpdateBanner(key) {
-    appVersion.detected = key;
-    if (dom.appUpdateBanner) {
-      dom.appUpdateBanner.hidden = key === appVersion.dismissed;
+  function showAppUpdateBanner(validator) {
+    appVersion.detected = { ...validator };
+    if (appVersion.dismissed) {
+      const dismissedCmp = compareAppVersionValidators(appVersion.dismissed, validator);
+      if (dismissedCmp.comparable && !dismissedCmp.changed) {
+        mergeValidator(appVersion.dismissed, validator);
+        hideAppUpdateBanner();
+        return;
+      }
     }
+    if (dom.appUpdateBanner) dom.appUpdateBanner.hidden = false;
   }
 
   function hideAppUpdateBanner() {
@@ -865,7 +875,7 @@
         hideAppUpdateBanner();
         return validator;
       }
-      showAppUpdateBanner(cmp.key);
+      showAppUpdateBanner(validator);
       return validator;
     } catch (_) {
       return null;
@@ -4127,7 +4137,7 @@
 
   if (dom.appUpdateDismissBtn) {
     dom.appUpdateDismissBtn.addEventListener("click", () => {
-      appVersion.dismissed = appVersion.detected;
+      appVersion.dismissed = appVersion.detected ? { ...appVersion.detected } : null;
       hideAppUpdateBanner();
     });
   }

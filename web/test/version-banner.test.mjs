@@ -511,3 +511,27 @@ test("matching ETag refreshes stored Last-Modified for later fallback (E1/L1 -> 
   assert.equal(app.getReloadCount(), 0);
   assert.deepEqual(app.consoleErrors, []);
 });
+
+test("dismissed validator pair suppresses Last-Modified fallback (E1/L1 -> E2/L2 -> dismiss -> L2)", async () => {
+  const app = loadApp({
+    headResponses: [
+      { ok: true, status: 200, headers: makeHeaders({ ETag: '"e1"', "Last-Modified": "Mon, 01 Jan 2026 00:00:00 GMT" }) },
+      { ok: true, status: 200, headers: makeHeaders({ ETag: '"e2"', "Last-Modified": "Tue, 02 Jan 2026 00:00:00 GMT" }) },
+      { ok: true, status: 200, headers: makeHeaders({ "Last-Modified": "Tue, 02 Jan 2026 00:00:00 GMT" }) },
+    ],
+  });
+  await flushMicrotasks(20);
+  assert.equal(app.getEl("app-update-banner").hidden, true);
+
+  // E2/L2 shows the banner; user dismisses it.
+  await app.triggerVisibilityRefresh();
+  assert.equal(app.getEl("app-update-banner").hidden, false);
+  app.getEl("app-update-dismiss-btn").click();
+  assert.equal(app.getEl("app-update-banner").hidden, true);
+
+  // Subsequent L2-only response matches dismissed pair's Last-Modified and stays hidden.
+  await app.triggerVisibilityRefresh();
+  assert.equal(app.getEl("app-update-banner").hidden, true);
+  assert.equal(app.getReloadCount(), 0);
+  assert.deepEqual(app.consoleErrors, []);
+});

@@ -172,7 +172,7 @@ async function main() {
     });
 
     // Mock raw.githubusercontent.com so offline E2E runs still test the source viewer deterministically.
-    await page.route("https://raw.githubusercontent.com/tree-db/frontier-math/**", route => {
+    await page.route("https://raw.githubusercontent.com/**", route => {
       route.fulfill({
         status: 200,
         contentType: "text/plain; charset=utf-8",
