@@ -1,0 +1,212 @@
+package atlascore
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/url"
+	"os"
+	"strings"
+)
+
+// AtlasConfig defines the metadata, navigation tabs, and facet schema for an
+// Atlas instance.
+type AtlasConfig struct {
+	ID          string     `json:"id"`
+	Name        string     `json:"name"`
+	Description string     `json:"description,omitempty"`
+	SiteURL     string     `json:"site_url,omitempty"`
+	RepoURL     string     `json:"repo_url,omitempty"`
+	URLTemplate string     `json:"url_template,omitempty"`
+	ManifestURL string     `json:"manifest_url,omitempty"`
+	Facets      []FacetDef `json:"facets,omitempty"`
+	Tabs        []TabDef   `json:"tabs,omitempty"`
+}
+
+// FacetDef describes a filterable facet exposed by an Atlas.
+type FacetDef struct {
+	ID          string `json:"id"`
+	Label       string `json:"label"`
+	Description string `json:"description,omitempty"`
+	Multi       bool   `json:"multi,omitempty"`
+}
+
+// TabDef describes a top-level view or navigation tab in an Atlas UI.
+type TabDef struct {
+	ID    string `json:"id"`
+	Label string `json:"label"`
+	Kind  string `json:"kind,omitempty"`
+	Path  string `json:"path,omitempty"`
+}
+
+// LoadConfig reads, strictly decodes, and validates an AtlasConfig JSON file.
+func LoadConfig(path string) (AtlasConfig, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return AtlasConfig{}, fmt.Errorf("read atlas config %q: %w", path, err)
+	}
+	cfg, err := ParseConfig(data)
+	if err != nil {
+		return AtlasConfig{}, fmt.Errorf("parse atlas config %q: %w", path, err)
+	}
+	return cfg, nil
+}
+
+// ParseConfig strictly decodes JSON bytes into an AtlasConfig and validates it.
+// Unknown fields and trailing non-whitespace tokens are rejected.
+func ParseConfig(data []byte) (AtlasConfig, error) {
+	var cfg AtlasConfig
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&cfg); err != nil {
+		return AtlasConfig{}, fmt.Errorf("decode atlas config: %w", err)
+	}
+	if err := ensureEOF(dec); err != nil {
+		return AtlasConfig{}, fmt.Errorf("trailing data in atlas config: %w", err)
+	}
+	if err := cfg.Validate(); err != nil {
+		return AtlasConfig{}, err
+	}
+	return cfg, nil
+}
+
+// Validate checks that required config fields, URLs, URL templates, facets, and
+// tabs are well-formed.
+func (c AtlasConfig) Validate() error {
+	if err := validateIdentifier(c.ID, "id"); err != nil {
+		return err
+	}
+	if strings.TrimSpace(c.Name) == "" {
+		return errors.New("atlas config: name is required")
+	}
+	if err := validateOptionalHTTPURL(c.SiteURL, "site_url"); err != nil {
+		return err
+	}
+	if err := validateOptionalHTTPURL(c.RepoURL, "repo_url"); err != nil {
+		return err
+	}
+	if err := validateOptionalHTTPURL(c.ManifestURL, "manifest_url"); err != nil {
+		return err
+	}
+	if err := validateURLTemplate(c.URLTemplate); err != nil {
+		return err
+	}
+
+	facetIDs := make(map[string]struct{}, len(c.Facets))
+	for i, f := range c.Facets {
+		if err := validateIdentifier(f.ID, fmt.Sprintf("facets[%d].id", i)); err != nil {
+			return err
+		}
+		if strings.TrimSpace(f.Label) == "" {
+			return fmt.Errorf("atlas config: facets[%d].label is required", i)
+		}
+		if _, dup := facetIDs[f.ID]; dup {
+			return fmt.Errorf("atlas config: duplicate facet id %q", f.ID)
+		}
+		facetIDs[f.ID] = struct{}{}
+	}
+
+	tabIDs := make(map[string]struct{}, len(c.Tabs))
+	for i, t := range c.Tabs {
+		if err := validateIdentifier(t.ID, fmt.Sprintf("tabs[%d].id", i)); err != nil {
+			return err
+		}
+		if strings.TrimSpace(t.Label) == "" {
+			return fmt.Errorf("atlas config: tabs[%d].label is required", i)
+		}
+		if _, dup := tabIDs[t.ID]; dup {
+			return fmt.Errorf("atlas config: duplicate tab id %q", t.ID)
+		}
+		tabIDs[t.ID] = struct{}{}
+	}
+
+	return nil
+}
+
+func validateIdentifier(val, field string) error {
+	if val == "" {
+		return fmt.Errorf("atlas config: %s is required", field)
+	}
+	for i := 0; i < len(val); i++ {
+		ch := val[i]
+		isLower := ch >= 'a' && ch <= 'z'
+		isDigit := ch >= '0' && ch <= '9'
+		isSep := ch == '-' || ch == '_' || ch == '.'
+		if i == 0 && !(isLower || isDigit) {
+			return fmt.Errorf("atlas config: %s %q must start with lowercase letter or digit", field, val)
+		}
+		if !(isLower || isDigit || isSep) {
+			return fmt.Errorf("atlas config: %s %q contains invalid character %q", field, val, ch)
+		}
+	}
+	return nil
+}
+
+func validateOptionalHTTPURL(raw, field string) error {
+	if raw == "" {
+		return nil
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return fmt.Errorf("atlas config: invalid %s %q: %w", field, raw, err)
+	}
+	if (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return fmt.Errorf("atlas config: %s %q must be an absolute http(s) URL", field, raw)
+	}
+	return nil
+}
+
+func validateURLTemplate(tmpl string) error {
+	if tmpl == "" {
+		return nil
+	}
+	if strings.TrimSpace(tmpl) != tmpl || strings.ContainsAny(tmpl, " \t\r\n") {
+		return fmt.Errorf("atlas config: url_template %q must not contain whitespace", tmpl)
+	}
+	// Validate placeholders strictly so typos fail closed.
+	rest := tmpl
+	hasPlaceholder := false
+	for {
+		start := strings.IndexByte(rest, '{')
+		if start < 0 {
+			break
+		}
+		end := strings.IndexByte(rest[start:], '}')
+		if end < 0 {
+			return fmt.Errorf("atlas config: url_template %q has unclosed placeholder", tmpl)
+		}
+		token := rest[start : start+end+1]
+		if token != "{id}" && token != "{slug}" {
+			return fmt.Errorf("atlas config: url_template %q has unsupported placeholder %q", tmpl, token)
+		}
+		hasPlaceholder = true
+		rest = rest[start+end+1:]
+	}
+	if strings.ContainsRune(rest, '}') {
+		return fmt.Errorf("atlas config: url_template %q has unmatched '}'", tmpl)
+	}
+	if !hasPlaceholder {
+		return fmt.Errorf("atlas config: url_template %q must contain {id} or {slug}", tmpl)
+	}
+	sample := strings.NewReplacer("{id}", "sample", "{slug}", "sample").Replace(tmpl)
+	if strings.HasPrefix(sample, "/") {
+		return nil
+	}
+	if err := validateOptionalHTTPURL(sample, "url_template"); err != nil {
+		return fmt.Errorf("atlas config: url_template %q must be an absolute http(s) URL or root-relative path", tmpl)
+	}
+	return nil
+}
+
+func ensureEOF(dec *json.Decoder) error {
+	var extra any
+	if err := dec.Decode(&extra); err != io.EOF {
+		if err == nil {
+			return errors.New("unexpected trailing JSON token")
+		}
+		return err
+	}
+	return nil
+}
