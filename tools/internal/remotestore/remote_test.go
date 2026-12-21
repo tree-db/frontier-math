@@ -423,3 +423,326 @@ func TestDefaultManifestKeepsLiveEndpointDuringStaging(t *testing.T) {
 		t.Fatalf("default manifest URL must point to the canonical v1 endpoint: %s", DefaultManifestURL)
 	}
 }
+
+func buildPackedFixtureForCommit(t *testing.T, commitSHA, extraTheorem string) packedFixture {
+	t.Helper()
+
+	repoDir := filepath.Join(t.TempDir(), "formal-papers")
+	mustWrite := func(rel, content string) {
+		t.Helper()
+		full := filepath.Join(repoDir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	mustWrite("scripts/canonical_l2_taxonomy.json", `{
+  "schema_version": 1,
+  "areas": {"Algebra": {}, "Topology": {}}
+}`)
+
+	extra := ""
+	if extraTheorem != "" {
+		extra = "\n/-- Refresh sentinel theorem. -/\ntheorem " + extraTheorem + " (x : Nat) : x = x := rfl\n"
+	}
+
+	mustWrite("PaperLib/Algebra/Lie/Bialgebra.lean", `module
+namespace PaperLib.Algebra.Lie
+
+/-- A Lie bialgebra structure over a commutative ring. -/
+structure LieBialgebra (R L : Type*) where
+  cobracket : L → L
+
+/-- Drinfeld's coboundary criterion for semisimple Lie algebras. -/
+theorem isCoboundary_of_isKilling (R L : Type*) : True := by
+  trivial
+`+extra+`
+end PaperLib.Algebra.Lie
+`)
+
+	workDir := filepath.Join(t.TempDir(), "workdb")
+	outDir := filepath.Join(t.TempDir(), "releaseout")
+
+	m, err := searchdb.BuildIndex(searchdb.BuildOptions{
+		RepoDir:   repoDir,
+		WorkDir:   workDir,
+		CommitSHA: commitSHA,
+		Workers:   2,
+	})
+	if err != nil {
+		t.Fatalf("BuildIndex: %v", err)
+	}
+	packed, err := searchdb.PackDir(workDir, outDir, m, searchdb.DefaultMaxPackMB)
+	if err != nil {
+		t.Fatalf("PackDir: %v", err)
+	}
+	if len(packed.RemoteSegments) == 0 {
+		t.Fatal("expected PackDir to produce at least one remote segment")
+	}
+
+	return packedFixture{
+		workDir:  workDir,
+		outDir:   outDir,
+		manifest: packed,
+	}
+}
+
+func TestSessionReaderRefreshesOn404(t *testing.T) {
+	fx1 := buildPackedFixtureForCommit(t, "1111111111111111", "")
+	fx2 := buildPackedFixtureForCommit(t, "2222222222222222", "sentinel_after_refresh")
+
+	const mountPrefix = "/release/"
+	var (
+		mu             sync.Mutex
+		active         = fx1
+		evictedGen1    bool
+		manifest503    bool
+		manifestHits   int
+	)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasPrefix(r.URL.Path, mountPrefix) {
+			http.NotFound(w, r)
+			return
+		}
+		rel := strings.TrimPrefix(r.URL.Path, mountPrefix)
+		mu.Lock()
+		cur := active
+		evict1 := evictedGen1
+		failManifest := manifest503
+		if rel == "manifest.json" {
+			manifestHits++
+		}
+		mu.Unlock()
+
+		if rel == "manifest.json" && failManifest {
+			http.Error(w, "refresh unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		if rel == "manifest.json" {
+			http.ServeFile(w, r, filepath.Join(cur.outDir, "manifest.json"))
+			return
+		}
+		if evict1 && strings.HasPrefix(rel, "segments/") {
+			// Serve 404 only for evicted gen1 segments.
+			if _, err := os.Stat(filepath.Join(fx2.outDir, filepath.FromSlash(rel))); err != nil {
+				http.NotFound(w, r)
+				return
+			}
+			// Even if the relative path matches, check if it belongs to fx1 by checking query v=.
+			v := r.URL.Query().Get("v")
+			for _, s := range fx1.manifest.RemoteSegments {
+				if len(s.SHA256) >= 12 && s.SHA256[:12] == v {
+					http.NotFound(w, r)
+					return
+				}
+			}
+		}
+		if _, err := os.Stat(filepath.Join(cur.outDir, filepath.FromSlash(rel))); err == nil {
+			http.ServeFile(w, r, filepath.Join(cur.outDir, filepath.FromSlash(rel)))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	sr, err := OpenSessionReader(context.Background(), OpenOptions{
+		ManifestURL: srv.URL + mountPrefix + "manifest.json",
+		CacheDir:    filepath.Join(t.TempDir(), "cache"),
+		Transport:   srv.Client().Transport,
+	})
+	if err != nil {
+		t.Fatalf("OpenSessionReader: %v", err)
+	}
+	defer func() { _ = sr.Close() }()
+
+	// Warm reads on unchanged snapshot must keep rebuild count == 1.
+	for i := 0; i < 3; i++ {
+		if err := sr.Read(context.Background(), func(eng *searchdb.Engine) error {
+			stats := eng.Stats()
+			if stats.Manifest.CommitSHA != "1111111111111111" {
+				t.Fatalf("expected gen1 commit, got %q", stats.Manifest.CommitSHA)
+			}
+			return nil
+		}); err != nil {
+			t.Fatalf("warm Read %d: %v", i, err)
+		}
+	}
+	sr.mu.Lock()
+	rebuildsAfterWarm := sr.rebuilds
+	sr.mu.Unlock()
+	if rebuildsAfterWarm != 1 {
+		t.Fatalf("expected 1 engine build across warm reads, got %d", rebuildsAfterWarm)
+	}
+
+	// Simulate R2 GC evicting gen1 segments and publishing gen2 manifest.
+	if err := sr.session.Clear(context.Background()); err != nil {
+		t.Fatalf("session.Clear: %v", err)
+	}
+	mu.Lock()
+	active = fx2
+	evictedGen1 = true
+	manifestHitsBefore := manifestHits
+	mu.Unlock()
+
+	var gotCommit string
+	var gotHits int
+	if err := sr.Read(context.Background(), func(eng *searchdb.Engine) error {
+		// Search for a term present in gen1 so hydrating hits the evicted
+		// value_vlog segment (HTTP 404 -> rangehttp.ErrStale -> refresh to gen2).
+		res, err := eng.Search(searchdb.SearchQuery{Q: "bialgebra", Limit: 5})
+		if err != nil {
+			return err
+		}
+		gotCommit = eng.Stats().Manifest.CommitSHA
+		gotHits = res.Total
+		return nil
+	}); err != nil {
+		t.Fatalf("Read after 404 eviction failed: %v", err)
+	}
+	if gotCommit != "2222222222222222" {
+		t.Fatalf("expected refreshed gen2 commit, got %q", gotCommit)
+	}
+	if gotHits == 0 {
+		t.Fatalf("expected bialgebra hit after refresh, got 0")
+	}
+
+	mu.Lock()
+	manifestDelta := manifestHits - manifestHitsBefore
+	mu.Unlock()
+	if manifestDelta != 1 {
+		t.Fatalf("expected exactly 1 manifest refresh, got %d", manifestDelta)
+	}
+
+	sr.mu.Lock()
+	rebuildsAfterRefresh := sr.rebuilds
+	sr.mu.Unlock()
+	if rebuildsAfterRefresh != 2 {
+		t.Fatalf("expected 2 engine builds after refresh, got %d", rebuildsAfterRefresh)
+	}
+
+	// Another warm read on gen2 must not rebuild again.
+	if err := sr.Read(context.Background(), func(eng *searchdb.Engine) error {
+		_ = eng.Stats()
+		return nil
+	}); err != nil {
+		t.Fatalf("post-refresh warm Read: %v", err)
+	}
+	sr.mu.Lock()
+	rebuildsAfterGen2Warm := sr.rebuilds
+	sr.mu.Unlock()
+	if rebuildsAfterGen2Warm != 2 {
+		t.Fatalf("expected rebuild count to remain 2 on warm gen2 read, got %d", rebuildsAfterGen2Warm)
+	}
+
+	// Simulate failed refresh on a fresh SessionReader whose initial segment
+	// read hits 404 while manifest.json returns 503.
+	mu.Lock()
+	active = fx2
+	evictedGen1 = false
+	manifest503 = false
+	mu.Unlock()
+
+	srFail, err := OpenSessionReader(context.Background(), OpenOptions{
+		ManifestURL: srv.URL + mountPrefix + "manifest.json",
+		CacheDir:    filepath.Join(t.TempDir(), "cache-fail"),
+		Transport:   srv.Client().Transport,
+	})
+	if err != nil {
+		t.Fatalf("OpenSessionReader(fail): %v", err)
+	}
+	defer func() { _ = srFail.Close() }()
+
+	mu.Lock()
+	manifest503 = true
+	active = packedFixture{outDir: t.TempDir()} // segments now return 404
+	manifestHitsBeforeFail := manifestHits
+	mu.Unlock()
+
+	err = srFail.Read(context.Background(), func(eng *searchdb.Engine) error {
+		_, err := eng.Search(searchdb.SearchQuery{Q: "bialgebra", Limit: 5})
+		return err
+	})
+	if err == nil {
+		t.Fatal("expected error when segment returns 404 and manifest refresh returns 503")
+	}
+	mu.Lock()
+	manifestHitsDeltaFail := manifestHits - manifestHitsBeforeFail
+	mu.Unlock()
+	if manifestHitsDeltaFail != 1 {
+		t.Fatalf("expected 1 failed manifest refresh attempt, got %d", manifestHitsDeltaFail)
+	}
+}
+
+func BenchmarkSessionReaderWarmRead(b *testing.B) {
+	repoDir := filepath.Join(b.TempDir(), "formal-papers")
+	mustWrite := func(rel, content string) {
+		b.Helper()
+		full := filepath.Join(repoDir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			b.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+			b.Fatal(err)
+		}
+	}
+	mustWrite("scripts/canonical_l2_taxonomy.json", `{"schema_version":1,"areas":{"Algebra":{}}}`)
+	mustWrite("PaperLib/Algebra/Lie/Bialgebra.lean", `module
+namespace PaperLib.Algebra.Lie
+structure LieBialgebra (R L : Type*) where
+  cobracket : L → L
+end PaperLib.Algebra.Lie
+`)
+	workDir := filepath.Join(b.TempDir(), "workdb")
+	outDir := filepath.Join(b.TempDir(), "releaseout")
+	m, err := searchdb.BuildIndex(searchdb.BuildOptions{
+		RepoDir:   repoDir,
+		WorkDir:   workDir,
+		CommitSHA: "benchcommit123456",
+		Workers:   2,
+	})
+	if err != nil {
+		b.Fatalf("BuildIndex: %v", err)
+	}
+	if _, err := searchdb.PackDir(workDir, outDir, m, searchdb.DefaultMaxPackMB); err != nil {
+		b.Fatalf("PackDir: %v", err)
+	}
+
+	const mountPrefix = "/release/"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rel := strings.TrimPrefix(r.URL.Path, mountPrefix)
+		http.ServeFile(w, r, filepath.Join(outDir, filepath.FromSlash(rel)))
+	}))
+	defer srv.Close()
+
+	sr, err := OpenSessionReader(context.Background(), OpenOptions{
+		ManifestURL: srv.URL + mountPrefix + "manifest.json",
+		CacheDir:    filepath.Join(b.TempDir(), "cache"),
+		Transport:   srv.Client().Transport,
+	})
+	if err != nil {
+		b.Fatalf("OpenSessionReader: %v", err)
+	}
+	defer func() { _ = sr.Close() }()
+
+	ctx := context.Background()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if err := sr.Read(ctx, func(eng *searchdb.Engine) error {
+			_ = eng.Stats()
+			return nil
+		}); err != nil {
+			b.Fatalf("Read: %v", err)
+		}
+	}
+	b.StopTimer()
+	sr.mu.Lock()
+	rebuilds := sr.rebuilds
+	sr.mu.Unlock()
+	if rebuilds != 1 {
+		b.Fatalf("expected exactly 1 engine build during warm benchmark, got %d", rebuilds)
+	}
+}

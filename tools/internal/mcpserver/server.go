@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +13,8 @@ import (
 	"math"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/snissn/frontier-math/tools/internal/searchdb"
 )
@@ -35,19 +39,67 @@ var supportedProtocolVersions = map[string]bool{
 	"2025-06-18": true,
 }
 
+var errStaleDeclID = errors.New("snapshot refreshed; numeric decl_id may have shifted — re-run frontier_math_search, frontier_math_get_module, or frontier_math_get_paper and pass its snapshot_id to frontier_math_get_decl")
+
+func newInstanceNonce() string {
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err == nil {
+		return hex.EncodeToString(b[:])
+	}
+	return fmt.Sprintf("%d", time.Now().UnixNano())
+}
+
 // Server serves the Frontier Math TreeDB index over MCP JSON-RPC 2.0 stdio.
 type Server struct {
-	eng     *searchdb.Engine
-	name    string
-	version string
+	read          func(context.Context, func(*searchdb.Engine) error) error
+	name          string
+	version       string
+	instanceNonce string
+
+	mu        sync.Mutex
+	curEng    *searchdb.Engine
+	curToken  string
+	nextGen   uint64
+	refreshed bool
+}
+
+func (s *Server) observeEngine(eng *searchdb.Engine) (string, bool) {
+	if eng == nil {
+		return "", false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if eng != s.curEng {
+		if s.curEng != nil {
+			s.refreshed = true
+		}
+		s.curEng = eng
+		s.nextGen++
+		s.curToken = fmt.Sprintf("%s-%d", s.instanceNonce, s.nextGen)
+	}
+	return s.curToken, s.refreshed
 }
 
 // New creates a new MCP Server backed by eng.
 func New(eng *searchdb.Engine) *Server {
+	var read func(context.Context, func(*searchdb.Engine) error) error
+	if eng != nil {
+		read = func(_ context.Context, fn func(*searchdb.Engine) error) error {
+			return fn(eng)
+		}
+	}
+	return NewWithReader(read)
+}
+
+// NewWithReader creates a new MCP Server that executes each tool call through
+// read. Long-lived remote servers use this with a session reader so stale
+// snapshot reads can refresh and replay cleanly.
+func NewWithReader(read func(context.Context, func(*searchdb.Engine) error) error) *Server {
 	return &Server{
-		eng:     eng,
-		name:    "frontier-math-treedb",
-		version: "1.0.0",
+		read:          read,
+		name:          "frontier-math-treedb",
+		version:       "1.0.0",
+		instanceNonce: newInstanceNonce(),
 	}
 }
 
@@ -168,7 +220,7 @@ func (s *Server) Serve(ctx context.Context, r io.Reader, w io.Writer) error {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			if resp, send := s.handleMessage(trimmed); send {
+			if resp, send := s.handleMessage(ctx, trimmed); send {
 				if wErr := writeResponse(bw, resp); wErr != nil {
 					return wErr
 				}
@@ -254,7 +306,7 @@ func writeResponse(bw *bufio.Writer, resp rpcResponse) error {
 	return bw.Flush()
 }
 
-func (s *Server) handleMessage(raw []byte) (rpcResponse, bool) {
+func (s *Server) handleMessage(ctx context.Context, raw []byte) (rpcResponse, bool) {
 	var req rpcRequest
 	if err := json.Unmarshal(raw, &req); err != nil {
 		return rpcResponse{
@@ -319,7 +371,7 @@ func (s *Server) handleMessage(raw []byte) (rpcResponse, bool) {
 		}, true
 
 	case "tools/call":
-		res, rpcErr := s.handleToolsCall(req.Params)
+		res, rpcErr := s.handleToolsCall(ctx, req.Params)
 		if isNotification {
 			return rpcResponse{}, false
 		}
@@ -381,7 +433,7 @@ func (s *Server) handleInitialize(rawParams json.RawMessage) (any, *rpcError) {
 	}, nil
 }
 
-func (s *Server) handleToolsCall(rawParams json.RawMessage) (any, *rpcError) {
+func (s *Server) handleToolsCall(ctx context.Context, rawParams json.RawMessage) (any, *rpcError) {
 	trimmed := bytes.TrimSpace(rawParams)
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
 		return nil, &rpcError{Code: errCodeInvalidParams, Message: "tools/call requires params"}
@@ -405,25 +457,25 @@ func (s *Server) handleToolsCall(rawParams json.RawMessage) (any, *rpcError) {
 		return nil, &rpcError{Code: errCodeInvalidParams, Message: "tools/call arguments must be a JSON object"}
 	}
 
-	if s.eng == nil {
+	if s.read == nil {
 		return toolError("TreeDB search engine is not initialized"), nil
 	}
 
 	switch name {
 	case "frontier_math_search":
-		return s.callSearch(argsRaw), nil
+		return s.callSearch(ctx, argsRaw), nil
 	case "frontier_math_get_decl":
-		return s.callGetDecl(argsRaw), nil
+		return s.callGetDecl(ctx, argsRaw), nil
 	case "frontier_math_get_module":
-		return s.callGetModule(argsRaw), nil
+		return s.callGetModule(ctx, argsRaw), nil
 	case "frontier_math_get_paper":
-		return s.callGetPaper(argsRaw), nil
+		return s.callGetPaper(ctx, argsRaw), nil
 	case "frontier_math_search_authors":
-		return s.callSearchAuthors(argsRaw), nil
+		return s.callSearchAuthors(ctx, argsRaw), nil
 	case "frontier_math_get_author":
-		return s.callGetAuthor(argsRaw), nil
+		return s.callGetAuthor(ctx, argsRaw), nil
 	case "frontier_math_stats":
-		return s.callStats(argsRaw), nil
+		return s.callStats(ctx, argsRaw), nil
 	default:
 		return nil, &rpcError{Code: errCodeInvalidParams, Message: fmt.Sprintf("unknown tool %q", name)}
 	}
@@ -439,6 +491,34 @@ func toolJSON(v any) callToolResult {
 	}
 }
 
+func toolJSONWithSnapshot(v any, snapshotID string) callToolResult {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return toolError(fmt.Sprintf("marshal tool result: %v", err))
+	}
+	if snapshotID == "" || len(b) < 2 || b[0] != '{' {
+		return callToolResult{
+			Content: []toolContent{{Type: "text", Text: string(b)}},
+		}
+	}
+	tokJSON, err := json.Marshal(snapshotID)
+	if err != nil {
+		return toolError(fmt.Sprintf("marshal snapshot_id: %v", err))
+	}
+	var out bytes.Buffer
+	out.Grow(len(b) + len(tokJSON) + 18)
+	out.Write(b[:len(b)-1])
+	if len(b) > 2 {
+		out.WriteByte(',')
+	}
+	out.WriteString(`"snapshot_id":`)
+	out.Write(tokJSON)
+	out.WriteByte('}')
+	return callToolResult{
+		Content: []toolContent{{Type: "text", Text: out.String()}},
+	}
+}
+
 func toolError(msg string) callToolResult {
 	return callToolResult{
 		Content: []toolContent{{Type: "text", Text: msg}},
@@ -446,7 +526,7 @@ func toolError(msg string) callToolResult {
 	}
 }
 
-func (s *Server) callSearch(argsRaw []byte) callToolResult {
+func (s *Server) callSearch(ctx context.Context, argsRaw []byte) callToolResult {
 	var args struct {
 		Q                    string `json:"q"`
 		Lab                  string `json:"lab"`
@@ -472,30 +552,42 @@ func (s *Server) callSearch(argsRaw []byte) callToolResult {
 		return toolError("subarea requires area")
 	}
 
-	res, err := s.eng.Search(searchdb.SearchQuery{
-		Q:               args.Q,
-		Lab:             args.Lab,
-		Repo:            args.Repo,
-		Area:            args.Area,
-		Subarea:         args.Subarea,
-		Kind:            args.Kind,
-		MegaOnly:        args.MegaOnly || args.MegaOnlyCamel,
-		CarriersOnly:    args.CarriersOnly || args.CarriersOnlyCamel,
-		CorrectionsOnly: args.CorrectionsOnly || args.CorrectionsOnlyCamel,
-		Semantic:        args.Semantic,
-		Sort:            args.Sort,
-		Limit:           args.Limit,
-		Offset:          args.Offset,
-	})
-	if err != nil {
+	var (
+		res     searchdb.SearchResult
+		usedEng *searchdb.Engine
+	)
+	if err := s.read(ctx, func(eng *searchdb.Engine) error {
+		var err error
+		res, err = eng.Search(searchdb.SearchQuery{
+			Q:               args.Q,
+			Lab:             args.Lab,
+			Repo:            args.Repo,
+			Area:            args.Area,
+			Subarea:         args.Subarea,
+			Kind:            args.Kind,
+			MegaOnly:        args.MegaOnly || args.MegaOnlyCamel,
+			CarriersOnly:    args.CarriersOnly || args.CarriersOnlyCamel,
+			CorrectionsOnly: args.CorrectionsOnly || args.CorrectionsOnlyCamel,
+			Semantic:        args.Semantic,
+			Sort:            args.Sort,
+			Limit:           args.Limit,
+			Offset:          args.Offset,
+		})
+		if err == nil {
+			usedEng = eng
+		}
+		return err
+	}); err != nil {
 		return toolError(err.Error())
 	}
-	return toolJSON(res)
+	tok, _ := s.observeEngine(usedEng)
+	return toolJSONWithSnapshot(res, tok)
 }
 
-func (s *Server) callGetDecl(argsRaw []byte) callToolResult {
+func (s *Server) callGetDecl(ctx context.Context, argsRaw []byte) callToolResult {
 	var args struct {
-		DeclID json.RawMessage `json:"decl_id"`
+		DeclID     json.RawMessage `json:"decl_id"`
+		SnapshotID string          `json:"snapshot_id"`
 	}
 	if err := json.Unmarshal(argsRaw, &args); err != nil {
 		return toolError(fmt.Sprintf("invalid frontier_math_get_decl arguments: %v", err))
@@ -504,8 +596,37 @@ func (s *Server) callGetDecl(argsRaw []byte) callToolResult {
 	if err != nil {
 		return toolError(err.Error())
 	}
-	res, err := s.eng.DeclDetail(id)
-	if err != nil {
+	wantSnapshot := strings.TrimSpace(args.SnapshotID)
+	var (
+		res       *searchdb.DeclDetailResult
+		firstEng  *searchdb.Engine
+		staleSwap bool
+	)
+	if err := s.read(ctx, func(eng *searchdb.Engine) error {
+		if firstEng == nil {
+			firstEng = eng
+		}
+		tok, refreshed := s.observeEngine(eng)
+		if eng != firstEng {
+			staleSwap = true
+			return errStaleDeclID
+		}
+		if wantSnapshot != "" {
+			if tok != wantSnapshot {
+				staleSwap = true
+				return errStaleDeclID
+			}
+		} else if refreshed {
+			staleSwap = true
+			return errStaleDeclID
+		}
+		var err error
+		res, err = eng.DeclDetail(id)
+		return err
+	}); err != nil {
+		if staleSwap {
+			return toolError(errStaleDeclID.Error())
+		}
 		return toolError(err.Error())
 	}
 	return toolJSON(res)
@@ -538,7 +659,7 @@ func parsePositiveUint32JSON(raw json.RawMessage) (uint32, error) {
 	return uint32(v), nil
 }
 
-func (s *Server) callGetModule(argsRaw []byte) callToolResult {
+func (s *Server) callGetModule(ctx context.Context, argsRaw []byte) callToolResult {
 	var args struct {
 		Module string `json:"module"`
 	}
@@ -549,17 +670,28 @@ func (s *Server) callGetModule(argsRaw []byte) callToolResult {
 	if name == "" {
 		return toolError("module is required")
 	}
-	res, err := s.eng.Module(name)
-	if err != nil {
+	var (
+		res     searchdb.ModuleResult
+		usedEng *searchdb.Engine
+	)
+	if err := s.read(ctx, func(eng *searchdb.Engine) error {
+		var err error
+		res, err = eng.Module(name)
+		if err == nil {
+			usedEng = eng
+		}
+		return err
+	}); err != nil {
 		return toolError(err.Error())
 	}
 	if len(res.Decls) == 0 {
 		return toolError(fmt.Sprintf("module %q not found", name))
 	}
-	return toolJSON(res)
+	tok, _ := s.observeEngine(usedEng)
+	return toolJSONWithSnapshot(res, tok)
 }
 
-func (s *Server) callGetPaper(argsRaw []byte) callToolResult {
+func (s *Server) callGetPaper(ctx context.Context, argsRaw []byte) callToolResult {
 	var args struct {
 		PaperID string `json:"paper_id"`
 		Limit   int    `json:"limit"`
@@ -571,14 +703,25 @@ func (s *Server) callGetPaper(argsRaw []byte) callToolResult {
 	if id == "" {
 		return toolError("paper_id is required")
 	}
-	res, err := s.eng.PaperDetail(id, args.Limit)
-	if err != nil {
+	var (
+		res     *searchdb.PaperDetailResult
+		usedEng *searchdb.Engine
+	)
+	if err := s.read(ctx, func(eng *searchdb.Engine) error {
+		var err error
+		res, err = eng.PaperDetail(id, args.Limit)
+		if err == nil {
+			usedEng = eng
+		}
+		return err
+	}); err != nil {
 		return toolError(err.Error())
 	}
-	return toolJSON(res)
+	tok, _ := s.observeEngine(usedEng)
+	return toolJSONWithSnapshot(res, tok)
 }
 
-func (s *Server) callSearchAuthors(argsRaw []byte) callToolResult {
+func (s *Server) callSearchAuthors(ctx context.Context, argsRaw []byte) callToolResult {
 	var args struct {
 		Q      string `json:"q"`
 		Limit  int    `json:"limit"`
@@ -587,14 +730,18 @@ func (s *Server) callSearchAuthors(argsRaw []byte) callToolResult {
 	if err := json.Unmarshal(argsRaw, &args); err != nil {
 		return toolError(fmt.Sprintf("invalid frontier_math_search_authors arguments: %v", err))
 	}
-	res, err := s.eng.Authors(args.Q, args.Limit, args.Offset)
-	if err != nil {
+	var res *searchdb.AuthorsDirectoryResult
+	if err := s.read(ctx, func(eng *searchdb.Engine) error {
+		var err error
+		res, err = eng.Authors(args.Q, args.Limit, args.Offset)
+		return err
+	}); err != nil {
 		return toolError(err.Error())
 	}
 	return toolJSON(res)
 }
 
-func (s *Server) callGetAuthor(argsRaw []byte) callToolResult {
+func (s *Server) callGetAuthor(ctx context.Context, argsRaw []byte) callToolResult {
 	var args struct {
 		Norm string `json:"norm"`
 	}
@@ -605,19 +752,30 @@ func (s *Server) callGetAuthor(argsRaw []byte) callToolResult {
 	if norm == "" {
 		return toolError("norm is required")
 	}
-	res, err := s.eng.AuthorDetail(norm)
-	if err != nil {
+	var res *searchdb.AuthorDetailResult
+	if err := s.read(ctx, func(eng *searchdb.Engine) error {
+		var err error
+		res, err = eng.AuthorDetail(norm)
+		return err
+	}); err != nil {
 		return toolError(err.Error())
 	}
 	return toolJSON(res)
 }
 
-func (s *Server) callStats(argsRaw []byte) callToolResult {
+func (s *Server) callStats(ctx context.Context, argsRaw []byte) callToolResult {
 	var args map[string]any
 	if err := json.Unmarshal(argsRaw, &args); err != nil {
 		return toolError(fmt.Sprintf("invalid frontier_math_stats arguments: %v", err))
 	}
-	return toolJSON(s.eng.Stats())
+	var res searchdb.StatsResult
+	if err := s.read(ctx, func(eng *searchdb.Engine) error {
+		res = eng.Stats()
+		return nil
+	}); err != nil {
+		return toolError(err.Error())
+	}
+	return toolJSON(res)
 }
 
 func toolDefinitions() []toolDefinition {
@@ -651,7 +809,8 @@ func toolDefinitions() []toolDefinition {
 				"type":     "object",
 				"required": []string{"decl_id"},
 				"properties": map[string]any{
-					"decl_id": map[string]any{"type": "integer", "minimum": 1, "description": "Positive uint32 declaration ID."},
+					"decl_id":     map[string]any{"type": "integer", "minimum": 1, "description": "Positive uint32 declaration ID."},
+					"snapshot_id": map[string]any{"type": "string", "description": "Optional snapshot_id returned by frontier_math_search, frontier_math_get_module, or frontier_math_get_paper to reject stale IDs after a snapshot refresh."},
 				},
 			},
 		},

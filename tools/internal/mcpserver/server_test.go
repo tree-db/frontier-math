@@ -624,3 +624,299 @@ func TestServer_CancelUnblocksIdleStdin(t *testing.T) {
 		t.Fatal("Serve blocked on idle stdin after context cancellation")
 	}
 }
+
+func TestServer_NewWithReaderStaleRetryAndErrorPropagation(t *testing.T) {
+	fx := setupMCPFixture(t)
+	eng, err := searchdb.OpenEngine(fx.workDir)
+	if err != nil {
+		t.Fatalf("OpenEngine: %v", err)
+	}
+	defer func() { _ = eng.Close() }()
+
+	// 1. Verify stale-retry semantics (callback invoked twice before succeeding).
+	attempts := 0
+	retrySrv := NewWithReader(func(_ context.Context, fn func(*searchdb.Engine) error) error {
+		attempts++
+		if attempts == 1 {
+			// First attempt simulates a stale generation triggering replay.
+			_ = fn(eng)
+			attempts++
+			return fn(eng)
+		}
+		return fn(eng)
+	})
+
+	resps := runSession(t, retrySrv,
+		`{"jsonrpc":"2.0","id":"search-retry","method":"tools/call","params":{"name":"frontier_math_search","arguments":{"q":"bialgebra","limit":5}}}`,
+		`{"jsonrpc":"2.0","id":"stats-ok","method":"tools/call","params":{"name":"frontier_math_stats","arguments":{}}}`,
+	)
+	if len(resps) != 2 {
+		t.Fatalf("expected 2 responses, got %d", len(resps))
+	}
+	ctrSearch := decodeToolResult(t, resps[0])
+	if ctrSearch.IsError {
+		t.Fatalf("expected search retry to succeed, got isError: %s", ctrSearch.Content[0].Text)
+	}
+	if attempts < 2 {
+		t.Fatalf("expected at least 2 read attempts on retry path, got %d", attempts)
+	}
+	ctrStats := decodeToolResult(t, resps[1])
+	if ctrStats.IsError {
+		t.Fatalf("expected stats to succeed, got isError: %s", ctrStats.Content[0].Text)
+	}
+
+	// 2. Verify reader errors propagate cleanly as isError: true for both search and stats.
+	wantErr := errors.New("stale snapshot refresh failed: 503 Service Unavailable")
+	errSrv := NewWithReader(func(_ context.Context, _ func(*searchdb.Engine) error) error {
+		return wantErr
+	})
+	resps = runSession(t, errSrv,
+		`{"jsonrpc":"2.0","id":"search-err","method":"tools/call","params":{"name":"frontier_math_search","arguments":{"q":"bialgebra","limit":5}}}`,
+		`{"jsonrpc":"2.0","id":"stats-err","method":"tools/call","params":{"name":"frontier_math_stats","arguments":{}}}`,
+	)
+	if len(resps) != 2 {
+		t.Fatalf("expected 2 responses, got %d", len(resps))
+	}
+	for i, name := range []string{"frontier_math_search", "frontier_math_stats"} {
+		ctr := decodeToolResult(t, resps[i])
+		if !ctr.IsError {
+			t.Fatalf("%s: expected isError=true on reader error, got %+v", name, ctr)
+		}
+		if !strings.Contains(ctr.Content[0].Text, wantErr.Error()) {
+			t.Fatalf("%s: expected error %q, got %q", name, wantErr.Error(), ctr.Content[0].Text)
+		}
+	}
+}
+
+func buildSingleRepoEngine(t *testing.T, commitSHA, leanBody string) *searchdb.Engine {
+	t.Helper()
+	repoDir := filepath.Join(t.TempDir(), "formal-papers")
+	mustWrite := func(rel, content string) {
+		t.Helper()
+		full := filepath.Join(repoDir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mustWrite("scripts/canonical_l2_taxonomy.json", `{"schema_version":1,"areas":{"Algebra":{}}}`)
+	mustWrite("PaperLib/Algebra/Lie/Bialgebra.lean", leanBody)
+
+	workDir := filepath.Join(t.TempDir(), "workdb")
+	if _, err := searchdb.BuildIndex(searchdb.BuildOptions{
+		RepoDir:   repoDir,
+		WorkDir:   workDir,
+		CommitSHA: commitSHA,
+		Workers:   2,
+	}); err != nil {
+		t.Fatalf("BuildIndex: %v", err)
+	}
+	eng, err := searchdb.OpenEngine(workDir)
+	if err != nil {
+		t.Fatalf("OpenEngine: %v", err)
+	}
+	return eng
+}
+
+func TestServer_GetDeclRejectsStaleNumericIDAfterRefresh(t *testing.T) {
+	eng1 := buildSingleRepoEngine(t, "1111111111111111", `module
+namespace PaperLib.Algebra.Lie
+
+/-- A Lie bialgebra structure over a commutative ring. -/
+structure LieBialgebra (R L : Type*) where
+  cobracket : L → L
+
+end PaperLib.Algebra.Lie
+`)
+	defer func() { _ = eng1.Close() }()
+
+	// Insert a new declaration BEFORE LieBialgebra so sequential nextID++ shifts IDs.
+	eng2 := buildSingleRepoEngine(t, "2222222222222222", `module
+namespace PaperLib.Algebra.Lie
+
+/-- Newly inserted declaration shifting subsequent IDs. -/
+theorem aaa_inserted_before (x : Nat) : x = x := rfl
+
+/-- A Lie bialgebra structure over a commutative ring. -/
+structure LieBialgebra (R L : Type*) where
+  cobracket : L → L
+
+end PaperLib.Algebra.Lie
+`)
+	defer func() { _ = eng2.Close() }()
+
+	// Confirm the shifted ID actually points to the wrong declaration on eng2.
+	search1, err := eng1.Search(searchdb.SearchQuery{Q: "LieBialgebra", Limit: 5})
+	if err != nil || len(search1.Hits) == 0 {
+		t.Fatalf("eng1 search LieBialgebra: res=%+v err=%v", search1, err)
+	}
+	oldID := search1.Hits[0].ID
+	shifted, err := eng2.DeclDetail(oldID)
+	if err != nil {
+		t.Fatalf("eng2 DeclDetail(%d): %v", oldID, err)
+	}
+	if shifted.Decl.Short == "LieBialgebra" {
+		t.Fatalf("test fixture did not shift decl_id=%d across generations", oldID)
+	}
+
+	// Case 1: Refresh happens DURING frontier_math_get_decl replay (eng1 -> eng2).
+	replaySrv := NewWithReader(func(_ context.Context, fn func(*searchdb.Engine) error) error {
+		_ = fn(eng1)
+		return fn(eng2)
+	})
+	declReq, _ := json.Marshal(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      "replay-decl",
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name":      "frontier_math_get_decl",
+			"arguments": map[string]any{"decl_id": oldID},
+		},
+	})
+	resps := runSession(t, replaySrv, string(declReq))
+	ctrReplay := decodeToolResult(t, resps[0])
+	if !ctrReplay.IsError || !strings.Contains(ctrReplay.Content[0].Text, "snapshot refreshed") {
+		t.Fatalf("expected stale-ID error on replay across refresh, got %+v", ctrReplay)
+	}
+
+	// Case 2: Refresh happens BETWEEN search (eng1) and get_decl (eng2).
+	active := eng1
+	swapSrv := NewWithReader(func(_ context.Context, fn func(*searchdb.Engine) error) error {
+		return fn(active)
+	})
+	resps = runSession(t, swapSrv,
+		`{"jsonrpc":"2.0","id":"search-g1","method":"tools/call","params":{"name":"frontier_math_search","arguments":{"q":"LieBialgebra","limit":5}}}`,
+	)
+	ctrSearch1 := decodeToolResult(t, resps[0])
+	if ctrSearch1.IsError {
+		t.Fatalf("search-g1 error: %+v", ctrSearch1)
+	}
+	var search1Snap struct {
+		SnapshotID string `json:"snapshot_id"`
+	}
+	if err := json.Unmarshal([]byte(ctrSearch1.Content[0].Text), &search1Snap); err != nil || search1Snap.SnapshotID == "" {
+		t.Fatalf("expected snapshot_id in search-g1 response, got %s (err=%v)", ctrSearch1.Content[0].Text, err)
+	}
+
+	// Another tool refreshes the session to eng2.
+	active = eng2
+	resps = runSession(t, swapSrv, string(declReq))
+	ctrStale := decodeToolResult(t, resps[0])
+	if !ctrStale.IsError || !strings.Contains(ctrStale.Content[0].Text, "snapshot refreshed") {
+		t.Fatalf("expected stale-ID error after session refresh between search and get_decl, got %+v", ctrStale)
+	}
+
+	// An unrelated zero-hit search on eng2 must NOT overwrite lastListEng.
+	resps = runSession(t, swapSrv,
+		`{"jsonrpc":"2.0","id":"search-g2-empty","method":"tools/call","params":{"name":"frontier_math_search","arguments":{"q":"no_such_symbol_anywhere","limit":5}}}`,
+		string(declReq),
+	)
+	if ctrEmpty := decodeToolResult(t, resps[0]); ctrEmpty.IsError {
+		t.Fatalf("search-g2-empty error: %+v", ctrEmpty)
+	}
+	ctrAfterEmpty := decodeToolResult(t, resps[1])
+	if !ctrAfterEmpty.IsError || !strings.Contains(ctrAfterEmpty.Content[0].Text, "snapshot refreshed") {
+		t.Fatalf("expected zero-hit gen2 search not to clear stale-ID protection, got %+v", ctrAfterEmpty)
+	}
+
+	// An unrelated non-zero-hit search on eng2 runs; after any refresh:
+	// - omitting snapshot_id MUST return errStaleDeclID,
+	// - passing gen1's snapshot_id MUST return errStaleDeclID.
+	resps = runSession(t, swapSrv,
+		`{"jsonrpc":"2.0","id":"search-g2-other","method":"tools/call","params":{"name":"frontier_math_search","arguments":{"q":"aaa_inserted_before","limit":5}}}`,
+		string(declReq),
+	)
+	if ctrOther := decodeToolResult(t, resps[0]); ctrOther.IsError {
+		t.Fatalf("search-g2-other error: %+v", ctrOther)
+	}
+	ctrOmittedAfterOther := decodeToolResult(t, resps[1])
+	if !ctrOmittedAfterOther.IsError || !strings.Contains(ctrOmittedAfterOther.Content[0].Text, "snapshot refreshed") {
+		t.Fatalf("expected stale-ID error when snapshot_id is omitted after refresh + unrelated nonempty search, got %+v", ctrOmittedAfterOther)
+	}
+	boundOldReq, _ := json.Marshal(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      "bound-old-decl",
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name":      "frontier_math_get_decl",
+			"arguments": map[string]any{"decl_id": oldID, "snapshot_id": search1Snap.SnapshotID},
+		},
+	})
+	resps = runSession(t, swapSrv, string(boundOldReq))
+	ctrBoundOld := decodeToolResult(t, resps[0])
+	if !ctrBoundOld.IsError || !strings.Contains(ctrBoundOld.Content[0].Text, "snapshot refreshed") {
+		t.Fatalf("expected stale-ID error when gen1 snapshot_id is presented on gen2, got %+v", ctrBoundOld)
+	}
+
+	// Re-running search on eng2 returns eng2's snapshot_id and allows the new ID.
+	resps = runSession(t, swapSrv,
+		`{"jsonrpc":"2.0","id":"search-g2","method":"tools/call","params":{"name":"frontier_math_search","arguments":{"q":"LieBialgebra","limit":5}}}`,
+	)
+	ctrSearch2 := decodeToolResult(t, resps[0])
+	if ctrSearch2.IsError {
+		t.Fatalf("search-g2 error: %+v", ctrSearch2)
+	}
+	var res2 struct {
+		searchdb.SearchResult
+		SnapshotID string `json:"snapshot_id"`
+	}
+	if err := json.Unmarshal([]byte(ctrSearch2.Content[0].Text), &res2); err != nil {
+		t.Fatalf("unmarshal search-g2: %v", err)
+	}
+	if res2.SnapshotID == "" || res2.SnapshotID == search1Snap.SnapshotID {
+		t.Fatalf("expected distinct snapshot_id on gen2, g1=%q g2=%q", search1Snap.SnapshotID, res2.SnapshotID)
+	}
+	newID := res2.Hits[0].ID
+	newDeclReq, _ := json.Marshal(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      "new-decl",
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name":      "frontier_math_get_decl",
+			"arguments": map[string]any{"decl_id": newID, "snapshot_id": res2.SnapshotID},
+		},
+	})
+	resps = runSession(t, swapSrv, string(newDeclReq))
+	ctrNew := decodeToolResult(t, resps[0])
+	if ctrNew.IsError {
+		t.Fatalf("expected get_decl(%d) after re-search to succeed, got %+v", newID, ctrNew)
+	}
+	var gotDetail searchdb.DeclDetailResult
+	if err := json.Unmarshal([]byte(ctrNew.Content[0].Text), &gotDetail); err != nil {
+		t.Fatalf("unmarshal new-decl: %v", err)
+	}
+	if gotDetail.Decl.Short != "LieBialgebra" {
+		t.Fatalf("expected LieBialgebra after re-search, got %q", gotDetail.Decl.Short)
+	}
+
+	// Case 3: Token issued by server #1 must be rejected by a newly constructed server #2.
+	srv2 := New(eng1)
+	resps = runSession(t, srv2, string(boundOldReq))
+	ctrCrossRestart := decodeToolResult(t, resps[0])
+	if !ctrCrossRestart.IsError || !strings.Contains(ctrCrossRestart.Content[0].Text, "snapshot refreshed") {
+		t.Fatalf("expected server #1 snapshot_id to be rejected by server #2, got %+v", ctrCrossRestart)
+	}
+
+	// Case 4: Repeated refreshes retain only the single curEng pointer (bounded state).
+	engines := []*searchdb.Engine{eng1, eng2, &searchdb.Engine{}, &searchdb.Engine{}, &searchdb.Engine{}}
+	boundedSrv := New(nil)
+	var lastTok string
+	for i, e := range engines {
+		tok, refreshed := boundedSrv.observeEngine(e)
+		if i > 0 && !refreshed {
+			t.Fatalf("expected refreshed=true after swap %d", i)
+		}
+		if tok == lastTok {
+			t.Fatalf("expected distinct token on swap %d, got %q", i, tok)
+		}
+		lastTok = tok
+	}
+	if boundedSrv.curEng != engines[len(engines)-1] {
+		t.Fatalf("expected curEng to track only the latest engine")
+	}
+	if boundedSrv.nextGen != uint64(len(engines)) {
+		t.Fatalf("expected nextGen=%d, got %d", len(engines), boundedSrv.nextGen)
+	}
+}
