@@ -9,7 +9,7 @@ from botocore.exceptions import ClientError
 from moto import mock_aws
 
 from stage_retained import stage
-from stage_r2 import BUCKET, POINTER, publish
+from stage_r2 import BUCKET, POINTER, PREVIOUS_POINTER, PROD_BUCKET, publish
 
 
 def fixture(root, sid):
@@ -68,7 +68,9 @@ class Staging(unittest.TestCase):
         for root, expected in [(self.a, "empty"), (self.b, "A"), (self.a, "B")]:
             publish(self.s3, root, expected, 8000, True)
             self.assertEqual(self.active(), (root / POINTER).read_bytes())
-        self.assertEqual(self.s3.list_objects_v2(Bucket=BUCKET)["KeyCount"], 6)
+        self.assertEqual(self.s3.list_objects_v2(Bucket=BUCKET)["KeyCount"], 7)
+        prev = json.loads(self.s3.get_object(Bucket=BUCKET, Key=PREVIOUS_POINTER)["Body"].read())
+        self.assertEqual(prev, {"snapshot_id": "B"})
 
     def test_failure_preserves_active(self):
         publish(self.s3, self.a, "empty", 8000, True)
@@ -94,6 +96,19 @@ class Staging(unittest.TestCase):
             publish(self.s3, self.b, "A", 8000, True)
         self.assertEqual(caught.exception.response["ResponseMetadata"]["HTTPStatusCode"], 412)
         self.assertEqual(self.active(), b"newer")
+
+    def test_custom_bucket_and_limit(self):
+        self.s3.create_bucket(Bucket=PROD_BUCKET)
+        publish(self.s3, self.a, "empty", 8000, True, bucket=PROD_BUCKET, limit=9000)
+        self.assertEqual(
+            self.s3.get_object(Bucket=PROD_BUCKET, Key=POINTER)["Body"].read(),
+            (self.a / POINTER).read_bytes(),
+        )
+        self.assertEqual(self.s3.list_objects_v2(Bucket=BUCKET)["KeyCount"], 0)
+        with self.assertRaisesRegex(ValueError, "bucket limit"):
+            publish(self.s3, self.b, "A", 8000, True, bucket=PROD_BUCKET, limit=7000)
+        with self.assertRaisesRegex(ValueError, "unsupported bucket"):
+            publish(self.s3, self.b, "A", 8000, True, bucket="frontier-math-snapshots-other")
 
 
 if __name__ == "__main__":
