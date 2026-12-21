@@ -105,7 +105,7 @@ function flushMicrotasks(ticks = 10) {
   return p;
 }
 
-function loadApp({ headResponses = [], workerFailOnBg = false } = {}) {
+function loadApp({ headResponses = [], workerFailOnBg = false, workerFailOnBoot = false } = {}) {
   const elements = new Map();
   const getEl = id => {
     if (!elements.has(id)) elements.set(id, makeElement(id));
@@ -150,7 +150,7 @@ function loadApp({ headResponses = [], workerFailOnBg = false } = {}) {
         if (!this.onmessage) return;
         if (msg.op === "hydrate") {
           this._hydrateCalls++;
-          if (workerFailOnBg && msg.background) {
+          if ((workerFailOnBoot && !msg.background) || (workerFailOnBg && msg.background)) {
             this.onmessage({ data: { id: msg.id, error: { code: "NETWORK_ERROR", message: "stale manifest" } } });
             return;
           }
@@ -344,6 +344,7 @@ test("dismiss suppresses only current validator and re-shows on newer validator"
       { ok: true, status: 200, headers: makeHeaders({ ETag: '"v2"' }) },
       { ok: true, status: 200, headers: makeHeaders({ ETag: '"v2"' }) },
       { ok: true, status: 200, headers: makeHeaders({ ETag: '"v3"' }) },
+      { ok: true, status: 200, headers: makeHeaders({ ETag: '"v2"' }) },
     ],
   });
   await flushMicrotasks(20);
@@ -358,6 +359,29 @@ test("dismiss suppresses only current validator and re-shows on newer validator"
 
   await app.triggerVisibilityRefresh();
   assert.equal(app.getEl("app-update-banner").hidden, false);
+
+  // If the dismissed validator returns (e.g. rollback/edge cache), hide the visible banner again.
+  await app.triggerVisibilityRefresh();
+  assert.equal(app.getEl("app-update-banner").hidden, true);
+  assert.deepEqual(app.consoleErrors, []);
+});
+
+test("visibilitychange checks app version after >= 180000ms hidden even when boot failed", async () => {
+  const app = loadApp({
+    headResponses: [
+      { ok: true, status: 200, headers: makeHeaders({ ETag: '"v1"' }) },
+      { ok: true, status: 200, headers: makeHeaders({ ETag: '"v1"' }) },
+      { ok: true, status: 200, headers: makeHeaders({ ETag: '"v2"' }) },
+    ],
+    workerFailOnBoot: true,
+  });
+  await flushMicrotasks(20);
+  assert.equal(app.getEl("error-banner").hidden, false);
+  assert.equal(app.getEl("app-update-banner").hidden, true);
+
+  await app.triggerVisibilityRefresh(181000);
+  assert.equal(app.getEl("app-update-banner").hidden, false);
+  assert.equal(app.getReloadCount(), 0);
   assert.deepEqual(app.consoleErrors, []);
 });
 

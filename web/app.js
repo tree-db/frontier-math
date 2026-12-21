@@ -776,8 +776,9 @@
 
   function showAppUpdateBanner(validator) {
     appVersion.detected = validator;
-    if (validator === appVersion.dismissed) return;
-    if (dom.appUpdateBanner) dom.appUpdateBanner.hidden = false;
+    if (dom.appUpdateBanner) {
+      dom.appUpdateBanner.hidden = validator === appVersion.dismissed;
+    }
   }
 
   function hideAppUpdateBanner() {
@@ -4945,10 +4946,10 @@
       lastHiddenAt = Date.now();
       return;
     }
-    if (!state.ready || state.hydrating) return;
     if (!lastHiddenAt || Date.now() - lastHiddenAt < 180000) return;
     lastHiddenAt = 0;
     checkAppVersion();
+    if (!state.ready || state.hydrating) return;
     hydrateAndBoot({ background: true });
   });
 
