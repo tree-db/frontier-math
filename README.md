@@ -4,7 +4,11 @@ The Atlas builds a searchable TreeDB snapshot of formal-math papers. The CLI,
 MCP server and browser share the upstream remote reader. The browser runs
 Go WASM in a worker and caches requested ranges in OPFS.
 
-This branch is a staging candidate. See [release checks](STAGING.md) before using it.
+`math.treedb.dev` serves the web app and WASM assets from Cloudflare Workers
+Static Assets (`cloudflare/site`, excluding `release/`, `test/`, and `CNAME`)
+and serves snapshot data from R2 (`frontier-math-snapshots-prod`) at
+`/release/v1/*`, with grace-window mark-and-sweep cleanup via
+`scripts/gc_r2.py`. See [release checks](STAGING.md) for operational details.
 
 ## Indexed Frontier AI Lab Sources (`repos.json`)
 

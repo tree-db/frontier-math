@@ -17,6 +17,7 @@ on:
 
 permissions:
   contents: read
+  actions: write
 
 concurrency:
   group: frontier-math-stage-index
@@ -153,3 +154,95 @@ jobs:
           path: /tmp/dist/data/formal-papers-treedb.tar.gz
           compression-level: 0
           if-no-files-found: error
+
+  publish-prod:
+    needs: stage-index
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    concurrency:
+      group: deploy-prod
+      cancel-in-progress: false
+    steps:
+      - name: Check R2 publish secrets
+        id: r2-secrets
+        env:
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+        run: |
+          if [ -z "${R2_ACCOUNT_ID}" ] || [ -z "${R2_ACCESS_KEY_ID}" ] || [ -z "${R2_SECRET_ACCESS_KEY}" ]; then
+            echo "configured=false" >> "${GITHUB_OUTPUT}"
+            echo "::notice::Skipping R2 prod publish/GC and deploy-web dispatch: R2 secrets are not configured."
+          else
+            echo "configured=true" >> "${GITHUB_OUTPUT}"
+          fi
+
+      - name: Checkout snissn/frontier-math
+        if: steps.r2-secrets.outputs.configured == 'true'
+        uses: actions/checkout@v4
+
+      - name: Install boto3
+        if: steps.r2-secrets.outputs.configured == 'true'
+        run: python3 -m pip install --quiet boto3==1.45.5
+
+      - name: Download staged index artifact
+        if: steps.r2-secrets.outputs.configured == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: frontier-index-site
+          path: /tmp/index
+
+      - name: Publish snapshot to R2 prod and run grace-window GC
+        if: steps.r2-secrets.outputs.configured == 'true'
+        env:
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+        run: |
+          CUR="$(python3 -B - <<'PY'
+          import json
+          import os
+          import boto3
+          from botocore.config import Config
+          from botocore.exceptions import ClientError
+
+          account = os.environ["R2_ACCOUNT_ID"]
+          s3 = boto3.client(
+              "s3",
+              region_name="auto",
+              endpoint_url=f"https://{account}.r2.cloudflarestorage.com",
+              aws_access_key_id=os.environ["R2_ACCESS_KEY_ID"],
+              aws_secret_access_key=os.environ["R2_SECRET_ACCESS_KEY"],
+              config=Config(
+                  request_checksum_calculation="when_required",
+                  response_checksum_validation="when_required",
+              ),
+          )
+          try:
+              obj = s3.get_object(Bucket="frontier-math-snapshots-prod", Key="manifest.json")
+              print(json.loads(obj["Body"].read())["snapshot_id"])
+          except ClientError as exc:
+              if exc.response.get("Error", {}).get("Code") in ("NoSuchKey", "404"):
+                  print("empty")
+              else:
+                  raise
+          PY
+          )"
+          echo "Current R2 prod manifest snapshot_id: ${CUR}"
+          python3 -B scripts/stage_r2.py /tmp/index/release/v1 \
+            --bucket frontier-math-snapshots-prod \
+            --expected "${CUR}" \
+            --budget 8000000000 \
+            --apply
+          python3 -B scripts/gc_r2.py \
+            --bucket frontier-math-snapshots-prod \
+            --grace-days 3 \
+            --protect-keys-from cloudflare/legacy-protect-keys.json \
+            --apply
+
+      - name: Dispatch deploy-web.yml for published index run
+        if: steps.r2-secrets.outputs.configured == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh workflow run deploy-web.yml --ref main -f index_run="${GITHUB_RUN_ID}"
