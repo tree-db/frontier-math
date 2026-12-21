@@ -417,3 +417,53 @@ test("null boot baseline and failed/opaque HEAD requests ignore cleanly without 
   app.getEl("error-reload-btn").click();
   assert.equal(app.getReloadCount(), 1);
 });
+
+test("matching Last-Modified avoids false banner when ETag disappears or appears", async () => {
+  const lm = "Mon, 01 Jan 2026 00:00:00 GMT";
+  const disappeared = loadApp({
+    headResponses: [
+      { ok: true, status: 200, headers: makeHeaders({ ETag: '"v1"', "Last-Modified": lm }) },
+      { ok: true, status: 200, headers: makeHeaders({ "Last-Modified": lm }) },
+    ],
+  });
+  await flushMicrotasks(20);
+  await disappeared.triggerVisibilityRefresh();
+  assert.equal(disappeared.getEl("app-update-banner").hidden, true);
+  assert.deepEqual(disappeared.consoleErrors, []);
+
+  const appeared = loadApp({
+    headResponses: [
+      { ok: true, status: 200, headers: makeHeaders({ "Last-Modified": lm }) },
+      { ok: true, status: 200, headers: makeHeaders({ ETag: '"v1"', "Last-Modified": lm }) },
+    ],
+  });
+  await flushMicrotasks(20);
+  await appeared.triggerVisibilityRefresh();
+  assert.equal(appeared.getEl("app-update-banner").hidden, true);
+  assert.deepEqual(appeared.consoleErrors, []);
+});
+
+test("checkAppVersion awaits deferred boot captureAppVersion before comparing", async () => {
+  const bootHead = Promise.withResolvers();
+  const app = loadApp({
+    headResponses: [
+      () => bootHead.promise,
+      { ok: true, status: 200, headers: makeHeaders({ ETag: '"v2"' }) },
+    ],
+    workerFailOnBoot: true,
+  });
+
+  // Boot worker fails immediately while initial HEAD ./app.js is still in flight.
+  await flushMicrotasks(20);
+  assert.equal(app.getEl("error-banner").hidden, false);
+  assert.equal(app.getEl("app-update-banner").hidden, true);
+  assert.equal(app.fetchCalls.filter(c => c.method === "HEAD").length, 1);
+
+  // Resolving boot HEAD establishes v1 as baseline, then checkAppVersion fetches v2 and shows banner.
+  bootHead.resolve({ ok: true, status: 200, headers: makeHeaders({ ETag: '"v1"' }) });
+  await flushMicrotasks(20);
+  assert.equal(app.fetchCalls.filter(c => c.method === "HEAD").length, 2);
+  assert.equal(app.getEl("app-update-banner").hidden, false);
+  assert.equal(app.getReloadCount(), 0);
+  assert.deepEqual(app.consoleErrors, []);
+});

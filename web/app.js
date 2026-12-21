@@ -761,23 +761,56 @@
     detected: null,
     dismissed: null,
     checking: false,
+    capturePromise: null,
   };
 
   function readAppVersionValidator(res) {
     if (!res || !res.ok || !res.headers || typeof res.headers.get !== "function") {
       return null;
     }
-    const etag = res.headers.get("ETag");
-    if (etag && etag.trim()) return etag.trim();
-    const lastModified = res.headers.get("Last-Modified");
-    if (lastModified && lastModified.trim()) return lastModified.trim();
-    return null;
+    const rawEtag = res.headers.get("ETag");
+    const rawLastModified = res.headers.get("Last-Modified");
+    const etag = rawEtag && rawEtag.trim() ? rawEtag.trim() : null;
+    const lastModified = rawLastModified && rawLastModified.trim() ? rawLastModified.trim() : null;
+    if (!etag && !lastModified) return null;
+    return { etag, lastModified };
   }
 
-  function showAppUpdateBanner(validator) {
-    appVersion.detected = validator;
+  function mergeBaselineValidator(current) {
+    if (appVersion.baseline === null) {
+      appVersion.baseline = { ...current };
+      return;
+    }
+    if (!appVersion.baseline.etag && current.etag) {
+      appVersion.baseline.etag = current.etag;
+    }
+    if (!appVersion.baseline.lastModified && current.lastModified) {
+      appVersion.baseline.lastModified = current.lastModified;
+    }
+  }
+
+  function compareAppVersionValidators(baseline, current) {
+    if (baseline.etag && current.etag) {
+      return {
+        comparable: true,
+        changed: current.etag !== baseline.etag,
+        key: `etag:${current.etag}`,
+      };
+    }
+    if (baseline.lastModified && current.lastModified) {
+      return {
+        comparable: true,
+        changed: current.lastModified !== baseline.lastModified,
+        key: `lm:${current.lastModified}`,
+      };
+    }
+    return { comparable: false, changed: false, key: null };
+  }
+
+  function showAppUpdateBanner(key) {
+    appVersion.detected = key;
     if (dom.appUpdateBanner) {
-      dom.appUpdateBanner.hidden = validator === appVersion.dismissed;
+      dom.appUpdateBanner.hidden = key === appVersion.dismissed;
     }
   }
 
@@ -785,24 +818,36 @@
     if (dom.appUpdateBanner) dom.appUpdateBanner.hidden = true;
   }
 
-  async function captureAppVersion() {
-    if (typeof fetch !== "function") return null;
-    try {
-      const res = await fetch("./app.js", { method: "HEAD", cache: "no-store" });
-      const validator = readAppVersionValidator(res);
-      if (validator) {
-        appVersion.baseline = validator;
+  function captureAppVersion() {
+    if (typeof fetch !== "function") return Promise.resolve(null);
+    if (appVersion.capturePromise) return appVersion.capturePromise;
+    const promise = (async () => {
+      try {
+        const res = await fetch("./app.js", { method: "HEAD", cache: "no-store" });
+        const validator = readAppVersionValidator(res);
+        if (validator && appVersion.baseline === null) {
+          appVersion.baseline = validator;
+        }
+        return validator;
+      } catch (_) {
+        return null;
+      } finally {
+        if (appVersion.capturePromise === promise) {
+          appVersion.capturePromise = null;
+        }
       }
-      return validator;
-    } catch (_) {
-      return null;
-    }
+    })();
+    appVersion.capturePromise = promise;
+    return promise;
   }
 
   async function checkAppVersion() {
     if (typeof fetch !== "function" || appVersion.checking) return null;
     appVersion.checking = true;
     try {
+      if (appVersion.capturePromise) {
+        await appVersion.capturePromise;
+      }
       const res = await fetch("./app.js", { method: "HEAD", cache: "no-store" });
       const validator = readAppVersionValidator(res);
       if (!validator) return null;
@@ -810,12 +855,18 @@
         appVersion.baseline = validator;
         return validator;
       }
-      if (validator === appVersion.baseline) {
+      const cmp = compareAppVersionValidators(appVersion.baseline, validator);
+      if (!cmp.comparable) {
+        mergeBaselineValidator(validator);
+        return validator;
+      }
+      if (!cmp.changed) {
+        mergeBaselineValidator(validator);
         appVersion.detected = null;
         hideAppUpdateBanner();
         return validator;
       }
-      showAppUpdateBanner(validator);
+      showAppUpdateBanner(cmp.key);
       return validator;
     } catch (_) {
       return null;
