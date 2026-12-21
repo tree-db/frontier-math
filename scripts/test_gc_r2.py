@@ -813,6 +813,54 @@ class GcR2Tests(unittest.TestCase):
             gc(self.s3, PROD_BUCKET, grace_days=7, apply=True, now=self.now)
         self.assertEqual(self.list_keys(), before)
 
+    def test_19_consecutive_post_flip_then_pre_flip_preserves_b(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            roots = {name: Path(tmp) / name for name in ("A", "B", "C", "D")}
+            for name, root in roots.items():
+                fixture(root, f"SNAP{name}")
+            publish(self.s3, roots["A"], "empty", 8000, True, bucket=PROD_BUCKET)
+            publish(self.s3, roots["B"], "SNAPA", 8000, True, bucket=PROD_BUCKET)
+
+            # B -> C flips root manifest.json, then crashes before clearing pending_previous=SNAPB.
+            real_put = self.s3.put_object
+            prev_puts = {"count": 0}
+
+            def fail_clear(**kwargs):
+                if kwargs["Key"] == PREVIOUS_POINTER:
+                    prev_puts["count"] += 1
+                    if prev_puts["count"] == 2:
+                        raise RuntimeError("post-flip crash")
+                return real_put(**kwargs)
+
+            self.s3.put_object = fail_clear
+            with self.assertRaisesRegex(RuntimeError, "post-flip crash"):
+                publish(self.s3, roots["C"], "SNAPB", 8000, True, bucket=PROD_BUCKET)
+            self.s3.put_object = real_put
+
+            # C -> D fails before flipping root manifest.json.
+            def fail_pointer(**kwargs):
+                if kwargs["Key"] == POINTER:
+                    raise RuntimeError("pre-flip crash")
+                return real_put(**kwargs)
+
+            self.s3.put_object = fail_pointer
+            with self.assertRaisesRegex(RuntimeError, "pre-flip crash"):
+                publish(self.s3, roots["D"], "SNAPC", 8000, True, bucket=PROD_BUCKET)
+            self.s3.put_object = real_put
+
+            # Retry active SNAPC -> previous_snapshot.json must be SNAPB (not stale SNAPA).
+            publish(self.s3, roots["C"], "SNAPC", 8000, True, bucket=PROD_BUCKET)
+            prev_doc = json.loads(
+                self.s3.get_object(Bucket=PROD_BUCKET, Key=PREVIOUS_POINTER)["Body"].read()
+            )
+            self.assertEqual(prev_doc, {"snapshot_id": "SNAPB"})
+
+            # Ordinary GC pins SNAPB and SNAPC cleanly.
+            _wrap_last_modified(self.s3, self.times, self.now)
+            plan = gc(self.s3, PROD_BUCKET, grace_days=7, apply=True, now=self.now)
+            self.assertIn("SNAPB", plan["kept_snapshots"])
+            self.assertIn("SNAPC", plan["kept_snapshots"])
+
 
 if __name__ == "__main__":
     unittest.main()

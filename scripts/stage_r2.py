@@ -19,6 +19,40 @@ PREVIOUS_POINTER = "previous_snapshot.json"
 LIMIT = 8_000_000_000
 
 
+def _resolve_prior_id(prior_doc, current):
+    """Resolve prior snapshot_id from previous_snapshot.json against active current."""
+    if not isinstance(prior_doc, dict):
+        return None
+    pending_prev = prior_doc.get("pending_previous")
+    if isinstance(pending_prev, str):
+        if pending_prev != current:
+            return pending_prev
+        if isinstance(prior_doc.get("snapshot_id"), str):
+            return prior_doc["snapshot_id"]
+        return None
+    if isinstance(prior_doc.get("snapshot_id"), str):
+        return prior_doc["snapshot_id"]
+    return None
+
+
+def _reconcile_pending(client, bucket, current, existing):
+    """Clear any stale pending_previous in previous_snapshot.json against current."""
+    if PREVIOUS_POINTER not in existing:
+        return None
+    prior_obj = client.get_object(Bucket=bucket, Key=PREVIOUS_POINTER)
+    prior_doc = json.loads(prior_obj["Body"].read())
+    resolved = _resolve_prior_id(prior_doc, current)
+    if isinstance(prior_doc, dict) and isinstance(prior_doc.get("pending_previous"), str):
+        if resolved is not None:
+            reconciled = json.dumps({"snapshot_id": resolved}).encode()
+            client.put_object(Bucket=bucket, Key=PREVIOUS_POINTER, Body=reconciled,
+                              ContentType="application/json", CacheControl="no-cache",
+                              IfMatch=prior_obj["ETag"])
+        else:
+            client.delete_object(Bucket=bucket, Key=PREVIOUS_POINTER)
+    return resolved
+
+
 def publish(client, root, expected, budget, apply=False, bucket=BUCKET, limit=LIMIT):
     if bucket not in ALLOWED_BUCKETS:
         raise ValueError(f"unsupported bucket {bucket}")
@@ -54,8 +88,9 @@ def publish(client, root, expected, budget, apply=False, bucket=BUCKET, limit=LI
         pending_doc = {"pending_previous": current}
         if PREVIOUS_POINTER in existing:
             prior = json.loads(client.get_object(Bucket=bucket, Key=PREVIOUS_POINTER)["Body"].read())
-            if isinstance(prior, dict) and isinstance(prior.get("snapshot_id"), str):
-                pending_doc["snapshot_id"] = prior["snapshot_id"]
+            resolved_prior = _resolve_prior_id(prior, current)
+            if resolved_prior is not None:
+                pending_doc["snapshot_id"] = resolved_prior
         pending_raw = json.dumps(pending_doc).encode()
     planned = {**existing, **{k: v[0] for k, v in entries.items()}, POINTER: len(raw)}
     if prev_raw is not None:
@@ -89,23 +124,8 @@ def publish(client, root, expected, budget, apply=False, bucket=BUCKET, limit=LI
     if prev_raw is not None:
         client.put_object(Bucket=bucket, Key=PREVIOUS_POINTER, Body=prev_raw,
                           ContentType="application/json", CacheControl="no-cache")
-    elif current == sid and PREVIOUS_POINTER in existing:
-        prior_obj = client.get_object(Bucket=bucket, Key=PREVIOUS_POINTER)
-        prior_doc = json.loads(prior_obj["Body"].read())
-        if isinstance(prior_doc, dict) and isinstance(prior_doc.get("pending_previous"), str):
-            pending_prev = prior_doc["pending_previous"]
-            if pending_prev != current:
-                reconciled = json.dumps({"snapshot_id": pending_prev}).encode()
-                client.put_object(Bucket=bucket, Key=PREVIOUS_POINTER, Body=reconciled,
-                                  ContentType="application/json", CacheControl="no-cache",
-                                  IfMatch=prior_obj["ETag"])
-            elif isinstance(prior_doc.get("snapshot_id"), str):
-                reconciled = json.dumps({"snapshot_id": prior_doc["snapshot_id"]}).encode()
-                client.put_object(Bucket=bucket, Key=PREVIOUS_POINTER, Body=reconciled,
-                                  ContentType="application/json", CacheControl="no-cache",
-                                  IfMatch=prior_obj["ETag"])
-            else:
-                client.delete_object(Bucket=bucket, Key=PREVIOUS_POINTER)
+    elif current == sid:
+        _reconcile_pending(client, bucket, current, existing)
     print(f"verified pointer {sid} in {bucket}")
 
 
