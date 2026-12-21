@@ -266,7 +266,6 @@ jobs:
             python3 -B scripts/gc_r2.py \
               --bucket frontier-math-snapshots-prod \
               --grace-days 3 \
-              --protect-keys-from cloudflare/legacy-protect-keys.json \
               --apply
           fi
           python3 -B scripts/stage_r2.py /tmp/index/release/v1 \
@@ -277,7 +276,6 @@ jobs:
           python3 -B scripts/gc_r2.py \
             --bucket frontier-math-snapshots-prod \
             --grace-days 3 \
-            --protect-keys-from cloudflare/legacy-protect-keys.json \
             --apply
 
       - name: Dispatch deploy-web.yml for published index run
