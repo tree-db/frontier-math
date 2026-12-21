@@ -467,3 +467,25 @@ test("checkAppVersion awaits deferred boot captureAppVersion before comparing", 
   assert.equal(app.getReloadCount(), 0);
   assert.deepEqual(app.consoleErrors, []);
 });
+
+test("incomparable validator does not contaminate baseline (L1 -> E2 -> E2/L2)", async () => {
+  const app = loadApp({
+    headResponses: [
+      { ok: true, status: 200, headers: makeHeaders({ "Last-Modified": "Mon, 01 Jan 2026 00:00:00 GMT" }) },
+      { ok: true, status: 200, headers: makeHeaders({ ETag: '"e2"' }) },
+      { ok: true, status: 200, headers: makeHeaders({ ETag: '"e2"', "Last-Modified": "Tue, 02 Jan 2026 00:00:00 GMT" }) },
+    ],
+  });
+  await flushMicrotasks(20);
+  assert.equal(app.getEl("app-update-banner").hidden, true);
+
+  // Incomparable ETag-only response is ignored without mutating baseline.
+  await app.triggerVisibilityRefresh();
+  assert.equal(app.getEl("app-update-banner").hidden, true);
+
+  // Later response with E2 and L2 still compares against original L1 baseline and shows banner.
+  await app.triggerVisibilityRefresh();
+  assert.equal(app.getEl("app-update-banner").hidden, false);
+  assert.equal(app.getReloadCount(), 0);
+  assert.deepEqual(app.consoleErrors, []);
+});

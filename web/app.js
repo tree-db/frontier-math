@@ -857,7 +857,6 @@
       }
       const cmp = compareAppVersionValidators(appVersion.baseline, validator);
       if (!cmp.comparable) {
-        mergeBaselineValidator(validator);
         return validator;
       }
       if (!cmp.changed) {
