@@ -36,13 +36,28 @@ func runMCP(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	eng, cleanup, err := openEngine(ctx, *dbDir, *packPath, rURL, *cacheDir)
-	if err != nil {
-		return err
+	var srv *mcpserver.Server
+	if rURL != "" {
+		if strings.TrimSpace(*dbDir) != "" || strings.TrimSpace(*packPath) != "" {
+			return errors.New("specify only one of --db, --pack, or --remote")
+		}
+		reader, err := remotestore.OpenSessionReader(ctx, remotestore.OpenOptions{
+			ManifestURL: rURL,
+			CacheDir:    *cacheDir,
+		})
+		if err != nil {
+			return err
+		}
+		defer func() { _ = reader.Close() }()
+		srv = mcpserver.NewWithReader(reader.Read)
+	} else {
+		eng, cleanup, err := openEngine(ctx, *dbDir, *packPath, "", *cacheDir)
+		if err != nil {
+			return err
+		}
+		defer cleanup()
+		srv = mcpserver.New(eng)
 	}
-	defer cleanup()
-
-	srv := mcpserver.New(eng)
 	if err := srv.Serve(ctx, stdin, stdout); err != nil {
 		if errors.Is(err, context.Canceled) && ctx.Err() != nil {
 			return nil

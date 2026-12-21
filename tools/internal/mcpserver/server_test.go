@@ -624,3 +624,66 @@ func TestServer_CancelUnblocksIdleStdin(t *testing.T) {
 		t.Fatal("Serve blocked on idle stdin after context cancellation")
 	}
 }
+
+func TestServer_NewWithReaderStaleRetryAndErrorPropagation(t *testing.T) {
+	fx := setupMCPFixture(t)
+	eng, err := searchdb.OpenEngine(fx.workDir)
+	if err != nil {
+		t.Fatalf("OpenEngine: %v", err)
+	}
+	defer func() { _ = eng.Close() }()
+
+	// 1. Verify stale-retry semantics (callback invoked twice before succeeding).
+	attempts := 0
+	retrySrv := NewWithReader(func(_ context.Context, fn func(*searchdb.Engine) error) error {
+		attempts++
+		if attempts == 1 {
+			// First attempt simulates a stale generation triggering replay.
+			_ = fn(eng)
+			attempts++
+			return fn(eng)
+		}
+		return fn(eng)
+	})
+
+	resps := runSession(t, retrySrv,
+		`{"jsonrpc":"2.0","id":"search-retry","method":"tools/call","params":{"name":"frontier_math_search","arguments":{"q":"bialgebra","limit":5}}}`,
+		`{"jsonrpc":"2.0","id":"stats-ok","method":"tools/call","params":{"name":"frontier_math_stats","arguments":{}}}`,
+	)
+	if len(resps) != 2 {
+		t.Fatalf("expected 2 responses, got %d", len(resps))
+	}
+	ctrSearch := decodeToolResult(t, resps[0])
+	if ctrSearch.IsError {
+		t.Fatalf("expected search retry to succeed, got isError: %s", ctrSearch.Content[0].Text)
+	}
+	if attempts < 2 {
+		t.Fatalf("expected at least 2 read attempts on retry path, got %d", attempts)
+	}
+	ctrStats := decodeToolResult(t, resps[1])
+	if ctrStats.IsError {
+		t.Fatalf("expected stats to succeed, got isError: %s", ctrStats.Content[0].Text)
+	}
+
+	// 2. Verify reader errors propagate cleanly as isError: true for both search and stats.
+	wantErr := errors.New("stale snapshot refresh failed: 503 Service Unavailable")
+	errSrv := NewWithReader(func(_ context.Context, _ func(*searchdb.Engine) error) error {
+		return wantErr
+	})
+	resps = runSession(t, errSrv,
+		`{"jsonrpc":"2.0","id":"search-err","method":"tools/call","params":{"name":"frontier_math_search","arguments":{"q":"bialgebra","limit":5}}}`,
+		`{"jsonrpc":"2.0","id":"stats-err","method":"tools/call","params":{"name":"frontier_math_stats","arguments":{}}}`,
+	)
+	if len(resps) != 2 {
+		t.Fatalf("expected 2 responses, got %d", len(resps))
+	}
+	for i, name := range []string{"frontier_math_search", "frontier_math_stats"} {
+		ctr := decodeToolResult(t, resps[i])
+		if !ctr.IsError {
+			t.Fatalf("%s: expected isError=true on reader error, got %+v", name, ctr)
+		}
+		if !strings.Contains(ctr.Content[0].Text, wantErr.Error()) {
+			t.Fatalf("%s: expected error %q, got %q", name, wantErr.Error(), ctr.Content[0].Text)
+		}
+	}
+}
