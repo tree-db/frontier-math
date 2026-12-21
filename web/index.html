@@ -58,8 +58,8 @@
       </div>
 
       <nav class="header-nav" aria-label="External links">
-        <a href="https://github.com/snissn/frontier-math" target="_blank" rel="noopener noreferrer">GitHub Repo</a>
-        <a id="header-release-link" href="https://github.com/snissn/frontier-math/releases/tag/treedb-index-latest" target="_blank" rel="noopener noreferrer">Release Pack</a>
+        <a href="https://github.com/tree-db/frontier-math" target="_blank" rel="noopener noreferrer">GitHub Repo</a>
+        <a id="header-release-link" href="https://github.com/tree-db/frontier-math/releases/tag/treedb-index-latest" target="_blank" rel="noopener noreferrer">Release Pack</a>
         <a href="https://treedb.dev" target="_blank" rel="noopener noreferrer">treedb.dev</a>
       </nav>
 
@@ -142,9 +142,9 @@
                 <span>megatheorems</span>
               </button>
               <span class="stat-commit-wrap">
-                <a id="stat-commit" class="link-action tabular" href="https://github.com/snissn/frontier-math" target="_blank" rel="noopener noreferrer">&mdash;</a>
+                <a id="stat-commit" class="link-action tabular" href="https://github.com/tree-db/frontier-math" target="_blank" rel="noopener noreferrer">&mdash;</a>
                 <span class="stat-dot" aria-hidden="true">&middot;</span>
-                <a id="stat-release" class="link-action" href="https://github.com/snissn/frontier-math/releases/tag/treedb-index-latest" target="_blank" rel="noopener noreferrer">Release</a>
+                <a id="stat-release" class="link-action" href="https://github.com/tree-db/frontier-math/releases/tag/treedb-index-latest" target="_blank" rel="noopener noreferrer">Release</a>
               </span>
             </div>
           </div>
@@ -227,6 +227,19 @@
       </div>
     </section>
 
+    <section id="app-update-banner" class="rail app-update-banner-wrap" hidden role="status" aria-live="polite">
+      <div class="tactile-card app-update-banner">
+        <div class="app-update-copy">
+          <strong class="app-update-title">A newer version of Frontier Math is available.</strong>
+          <span class="app-update-sub">Reload when ready to load the latest app and index assets.</span>
+        </div>
+        <div class="app-update-actions">
+          <button id="app-reload-btn" class="tactile-btn tactile-btn--primary tactile-btn--sm" type="button">Reload</button>
+          <button id="app-update-dismiss-btn" class="tactile-btn tactile-btn--secondary tactile-btn--sm" type="button">Dismiss</button>
+        </div>
+      </div>
+    </section>
+
     <section id="error-banner" class="rail error-banner-wrap" hidden role="alert">
       <div class="tactile-card error-banner">
         <div class="error-banner-body">
@@ -235,7 +248,8 @@
           <p id="error-message" class="error-message"></p>
         </div>
         <div class="error-actions">
-          <button id="error-retry-btn" class="tactile-btn tactile-btn--primary tactile-btn--sm" type="button">Retry</button>
+          <button id="error-reload-btn" class="tactile-btn tactile-btn--primary tactile-btn--sm" type="button">Reload</button>
+          <button id="error-retry-btn" class="tactile-btn tactile-btn--secondary tactile-btn--sm" type="button">Retry</button>
           <button id="error-clear-btn" class="tactile-btn tactile-btn--secondary tactile-btn--sm" type="button">Clear OPFS Cache</button>
         </div>
       </div>

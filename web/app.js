@@ -4,9 +4,9 @@
 (() => {
   const STORE_NAME = "formal-papers-snapshots-v2";
   const MANIFEST_URL = "./release/v1/manifest.json";
-  const GITHUB_REPO_URL = "https://github.com/snissn/frontier-math";
+  const GITHUB_REPO_URL = "https://github.com/tree-db/frontier-math";
   const GITHUB_RELEASE_TAG_URL = `${GITHUB_REPO_URL}/releases/tag/treedb-index-latest`;
-  const GITHUB_RELEASE_API = "https://api.github.com/repos/snissn/formal-papers/releases/tags/treedb-index-latest";
+  const GITHUB_RELEASE_API = "https://api.github.com/repos/tree-db/frontier-math/releases/tags/treedb-index-latest";
   const PAGE_SIZE = 25;
   const SOURCE_CONTEXT_LINES = 25;
   const MAX_SOURCE_CACHE = 25;
@@ -43,10 +43,14 @@
     statMegas: $("stat-megas"),
     statCommit: $("stat-commit"),
     statRelease: $("stat-release"),
+    appUpdateBanner: $("app-update-banner"),
+    appReloadBtn: $("app-reload-btn"),
+    appUpdateDismissBtn: $("app-update-dismiss-btn"),
     errorBanner: $("error-banner"),
     errorCode: $("error-code"),
     errorTitle: $("error-title"),
     errorMessage: $("error-message"),
+    errorReloadBtn: $("error-reload-btn"),
     errorRetryBtn: $("error-retry-btn"),
     errorClearBtn: $("error-clear-btn"),
     workspace: $("workspace"),
@@ -745,6 +749,78 @@
   function setStatus(text, kind = "syncing") {
     dom.statusPill.textContent = text;
     dom.statusPill.className = `status-pill status-pill--${kind} tabular`;
+    if (kind === "ready") {
+      state.lastReadyStatusText = text;
+    }
+  }
+
+  // --- App Version Staleness Detection ---
+
+  const appVersion = {
+    baseline: null,
+    detected: null,
+    dismissed: null,
+    checking: false,
+  };
+
+  function readAppVersionValidator(res) {
+    if (!res || !res.ok || !res.headers || typeof res.headers.get !== "function") {
+      return null;
+    }
+    const etag = res.headers.get("ETag");
+    if (etag && etag.trim()) return etag.trim();
+    const lastModified = res.headers.get("Last-Modified");
+    if (lastModified && lastModified.trim()) return lastModified.trim();
+    return null;
+  }
+
+  function showAppUpdateBanner(validator) {
+    appVersion.detected = validator;
+    if (validator === appVersion.dismissed) return;
+    if (dom.appUpdateBanner) dom.appUpdateBanner.hidden = false;
+  }
+
+  function hideAppUpdateBanner() {
+    if (dom.appUpdateBanner) dom.appUpdateBanner.hidden = true;
+  }
+
+  async function captureAppVersion() {
+    if (typeof fetch !== "function") return null;
+    try {
+      const res = await fetch("./app.js", { method: "HEAD", cache: "no-store" });
+      const validator = readAppVersionValidator(res);
+      if (validator) {
+        appVersion.baseline = validator;
+      }
+      return validator;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  async function checkAppVersion() {
+    if (typeof fetch !== "function" || appVersion.checking) return null;
+    appVersion.checking = true;
+    try {
+      const res = await fetch("./app.js", { method: "HEAD", cache: "no-store" });
+      const validator = readAppVersionValidator(res);
+      if (!validator) return null;
+      if (appVersion.baseline === null) {
+        appVersion.baseline = validator;
+        return validator;
+      }
+      if (validator === appVersion.baseline) {
+        appVersion.detected = null;
+        hideAppUpdateBanner();
+        return validator;
+      }
+      showAppUpdateBanner(validator);
+      return validator;
+    } catch (_) {
+      return null;
+    } finally {
+      appVersion.checking = false;
+    }
   }
 
   function showError(code, message) {
@@ -897,7 +973,14 @@
         manifestUrl: new URL(MANIFEST_URL, window.location.href).href,
         force, background
       });
-      if (background && hydrateRes.snapshot === state.manifest?.snapshot_id) return;
+      if (background && hydrateRes.snapshot === state.manifest?.snapshot_id) {
+        if (state.backgroundRefreshFailed) {
+          state.backgroundRefreshFailed = false;
+          setStatus(state.lastReadyStatusText || "Index Ready", "ready");
+        }
+        return;
+      }
+      state.backgroundRefreshFailed = false;
 
       const statsRes = await rpc({ op: "stats" });
       const mergedManifest = Object.assign({}, { snapshot_id: hydrateRes.snapshot }, hydrateRes?.manifest || {}, statsRes?.manifest || {});
@@ -953,9 +1036,14 @@
       enrichFromGitHubReleaseBestEffort();
     } catch (err) {
       // Session.Refresh keeps the current snapshot usable on a network error.
-      if (background) return;
+      if (background) {
+        state.backgroundRefreshFailed = true;
+        checkAppVersion();
+        return;
+      }
       dom.resyncBtn.disabled = false;
       showError(err?.code || "WORKER_ERROR", err?.message || String(err));
+      checkAppVersion();
     } finally {
       state.hydrating = false;
       syncDebugState();
@@ -3980,6 +4068,25 @@
     }
   });
 
+  if (dom.appReloadBtn) {
+    dom.appReloadBtn.addEventListener("click", () => {
+      window.location.reload();
+    });
+  }
+
+  if (dom.appUpdateDismissBtn) {
+    dom.appUpdateDismissBtn.addEventListener("click", () => {
+      appVersion.dismissed = appVersion.detected;
+      hideAppUpdateBanner();
+    });
+  }
+
+  if (dom.errorReloadBtn) {
+    dom.errorReloadBtn.addEventListener("click", () => {
+      window.location.reload();
+    });
+  }
+
   dom.errorRetryBtn.addEventListener("click", () => {
     resetWorker();
     hydrateAndBoot({ force: false });
@@ -4801,7 +4908,7 @@
   }
   if (dom.copyMcpBtn) {
     dom.copyMcpBtn.addEventListener("click", async () => {
-      const snippet = `curl -L https://github.com/snissn/frontier-math/releases/download/treedb-index-latest/formal-papers-treedb.tar.gz -o /tmp/frontier-math.tar.gz && mkdir -p /tmp/frontier-math-db && tar -xzf /tmp/frontier-math.tar.gz -C /tmp/frontier-math-db && go run github.com/snissn/frontier-math/tools/treedb-index@latest query --db /tmp/frontier-math-db --q "Prime Geodesic Theorem"`;
+      const snippet = `curl -L https://github.com/tree-db/frontier-math/releases/download/treedb-index-latest/formal-papers-treedb.tar.gz -o /tmp/frontier-math.tar.gz && mkdir -p /tmp/frontier-math-db && tar -xzf /tmp/frontier-math.tar.gz -C /tmp/frontier-math-db && go run github.com/snissn/frontier-math/tools/treedb-index@main query --db /tmp/frontier-math-db --q "Prime Geodesic Theorem"`;
       try {
         await navigator.clipboard.writeText(snippet);
         dom.copyMcpBtn.textContent = "Copied CLI Snippet \u2713";
@@ -4841,6 +4948,7 @@
     if (!state.ready || state.hydrating) return;
     if (!lastHiddenAt || Date.now() - lastHiddenAt < 180000) return;
     lastHiddenAt = 0;
+    checkAppVersion();
     hydrateAndBoot({ background: true });
   });
 
@@ -4853,5 +4961,6 @@
   });
 
   syncWorkspaceNavActive();
+  captureAppVersion();
   hydrateAndBoot({ force: false });
 })();

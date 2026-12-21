@@ -155,14 +155,14 @@ async function main() {
       if (msg.type() === "error") {
         const text = msg.text();
         // Ignore Chromium's own network-layer log for the intentionally mocked 403 GitHub API route.
-        if (text.includes("status of 403") && msg.location().url.startsWith("https://api.github.com/repos/snissn/formal-papers/")) return;
+        if (text.includes("status of 403") && msg.location().url.startsWith("https://api.github.com/repos/tree-db/frontier-math/")) return;
         consoleErrors.push(text);
       }
     });
 
     // Mock GitHub Releases API with HTTP 403 to verify silent graceful degradation.
     let gh403Hit = false;
-    await page.route("https://api.github.com/repos/snissn/formal-papers/**", route => {
+    await page.route("https://api.github.com/repos/tree-db/frontier-math/**", route => {
       gh403Hit = true;
       route.fulfill({
         status: 403,
@@ -172,7 +172,7 @@ async function main() {
     });
 
     // Mock raw.githubusercontent.com so offline E2E runs still test the source viewer deterministically.
-    await page.route("https://raw.githubusercontent.com/snissn/formal-papers/**", route => {
+    await page.route("https://raw.githubusercontent.com/tree-db/frontier-math/**", route => {
       route.fulfill({
         status: 200,
         contentType: "text/plain; charset=utf-8",
