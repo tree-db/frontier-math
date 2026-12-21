@@ -84,6 +84,7 @@ func (a *JSONLAdapter) LoadReader(ctx context.Context, r io.Reader) ([]Document,
 		var doc Document
 		dec := json.NewDecoder(bytes.NewBufferString(line))
 		dec.DisallowUnknownFields()
+		dec.UseNumber()
 		if err := dec.Decode(&doc); err != nil {
 			return nil, fmt.Errorf("line %d: decode document: %w", lineNum, err)
 		}

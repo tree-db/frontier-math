@@ -3,6 +3,7 @@ package atlascore
 import (
 	"cmp"
 	"errors"
+	"net/url"
 	"slices"
 	"strings"
 )
@@ -68,8 +69,10 @@ func Slugify(s string) string {
 	return strings.TrimRight(out, "-")
 }
 
-// RenderURL renders tmpl by substituting {id} and {slug} for doc.
-// If tmpl is empty, doc.URL is returned unchanged.
+// RenderURL renders tmpl by substituting {id} and {slug} for doc using
+// component-aware URL escaping (query escaping in query values, path escaping
+// in path segments and fragments). If tmpl is empty, doc.URL is returned
+// unchanged.
 func RenderURL(tmpl string, doc Document) string {
 	if tmpl == "" {
 		return doc.URL
@@ -78,8 +81,35 @@ func RenderURL(tmpl string, doc Document) string {
 	if slug == "" {
 		slug = Slugify(doc.Title)
 	}
-	return strings.NewReplacer(
-		"{id}", doc.ID,
-		"{slug}", slug,
-	).Replace(tmpl)
+	var b strings.Builder
+	b.Grow(len(tmpl) + len(doc.ID) + len(slug))
+	inQuery := false
+	inFragment := false
+	for i := 0; i < len(tmpl); {
+		switch {
+		case strings.HasPrefix(tmpl[i:], "{id}"):
+			b.WriteString(escapeURLComponent(doc.ID, inQuery && !inFragment))
+			i += len("{id}")
+		case strings.HasPrefix(tmpl[i:], "{slug}"):
+			b.WriteString(escapeURLComponent(slug, inQuery && !inFragment))
+			i += len("{slug}")
+		default:
+			ch := tmpl[i]
+			if ch == '#' {
+				inFragment = true
+			} else if ch == '?' && !inFragment {
+				inQuery = true
+			}
+			b.WriteByte(ch)
+			i++
+		}
+	}
+	return b.String()
+}
+
+func escapeURLComponent(val string, isQuery bool) string {
+	if isQuery {
+		return url.QueryEscape(val)
+	}
+	return url.PathEscape(val)
 }

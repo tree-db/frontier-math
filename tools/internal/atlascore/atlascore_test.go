@@ -2,6 +2,7 @@ package atlascore
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -182,6 +183,32 @@ func TestSlugifyAndRenderURL(t *testing.T) {
 	if got := RenderURL("/doc/{slug}", docPunct); got != "/doc/hello-world" {
 		t.Fatalf("RenderURL fallback slug got %q", got)
 	}
+
+	// Component-aware escaping for reserved URL characters.
+	escapeCases := []struct {
+		name string
+		tmpl string
+		id   string
+		want string
+	}{
+		{name: "path hash", tmpl: "/doc/{id}", id: "section#12", want: "/doc/section%2312"},
+		{name: "path query char", tmpl: "/doc/{id}", id: "a?b", want: "/doc/a%3Fb"},
+		{name: "path space", tmpl: "/doc/{id}", id: "foo bar", want: "/doc/foo%20bar"},
+		{name: "path slash", tmpl: "/doc/{id}", id: "us/title-1", want: "/doc/us%2Ftitle-1"},
+		{name: "query ampersand and hash", tmpl: "/doc?id={id}", id: "a?b&c#12", want: "/doc?id=a%3Fb%26c%2312"},
+		{name: "query space and slash", tmpl: "/doc?id={id}", id: "foo bar/baz", want: "/doc?id=foo+bar%2Fbaz"},
+		{name: "path and query combined", tmpl: "/doc/{id}?ref={id}", id: "a/b c&d", want: "/doc/a%2Fb%20c&d?ref=a%2Fb+c%26d"},
+		{name: "fragment escaping", tmpl: "/doc#{id}", id: "section 1#2", want: "/doc#section%201%232"},
+		{name: "query and fragment slug", tmpl: "/doc?id={id}#{slug}", id: "A&B #1", want: "/doc?id=A%26B+%231#a-b-1"},
+	}
+	for _, tc := range escapeCases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := RenderURL(tc.tmpl, Document{ID: tc.id, Title: "Title"})
+			if got != tc.want {
+				t.Fatalf("RenderURL(%q, %q) = %q, want %q", tc.tmpl, tc.id, got, tc.want)
+			}
+		})
+	}
 }
 
 func TestDocumentValidateAndSort(t *testing.T) {
@@ -247,6 +274,34 @@ func TestJSONLAdapterLoadDeterministic(t *testing.T) {
 	}
 	if docs[1].ID != "DOC-2" || docs[1].URL != "https://example.com/doc/doc-2" {
 		t.Fatalf("unexpected docs[1]: %+v", docs[1])
+	}
+}
+
+func TestJSONLAdapterPreservesNumericPrecision(t *testing.T) {
+	adapter := NewJSONLAdapter("")
+	const bigInt = "9007199254740993"
+	data := `{"id":"big","title":"Big Integer","extra":{"seq":` + bigInt + `}}` + "\n"
+
+	docs, err := adapter.LoadReader(context.Background(), strings.NewReader(data))
+	if err != nil {
+		t.Fatalf("LoadReader: %v", err)
+	}
+	if len(docs) != 1 {
+		t.Fatalf("got %d docs, want 1", len(docs))
+	}
+	num, ok := docs[0].Extra["seq"].(json.Number)
+	if !ok {
+		t.Fatalf("expected json.Number for extra.seq, got %T (%v)", docs[0].Extra["seq"], docs[0].Extra["seq"])
+	}
+	if num.String() != bigInt {
+		t.Fatalf("extra.seq = %q, want %q", num.String(), bigInt)
+	}
+	reencoded, err := json.Marshal(docs[0])
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if !strings.Contains(string(reencoded), `"seq":`+bigInt) {
+		t.Fatalf("re-encoded JSON lost precision: %s", reencoded)
 	}
 }
 
