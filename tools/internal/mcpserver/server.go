@@ -11,6 +11,7 @@ import (
 	"math"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/snissn/frontier-math/tools/internal/searchdb"
 )
@@ -35,11 +36,31 @@ var supportedProtocolVersions = map[string]bool{
 	"2025-06-18": true,
 }
 
+var errStaleDeclID = errors.New("snapshot refreshed since declaration IDs were issued; numeric decl_id may have shifted — re-run frontier_math_search, frontier_math_get_module, or frontier_math_get_paper before calling frontier_math_get_decl")
+
 // Server serves the Frontier Math TreeDB index over MCP JSON-RPC 2.0 stdio.
 type Server struct {
-	read    func(context.Context, func(*searchdb.Engine) error) error
-	name    string
-	version string
+	read        func(context.Context, func(*searchdb.Engine) error) error
+	name        string
+	version     string
+	mu          sync.Mutex
+	lastListEng *searchdb.Engine
+}
+
+func (s *Server) setLastListEngine(eng *searchdb.Engine) {
+	if eng == nil {
+		return
+	}
+	s.mu.Lock()
+	s.lastListEng = eng
+	s.mu.Unlock()
+}
+
+func (s *Server) getLastListEngine() *searchdb.Engine {
+	s.mu.Lock()
+	eng := s.lastListEng
+	s.mu.Unlock()
+	return eng
 }
 
 // New creates a new MCP Server backed by eng.
@@ -485,7 +506,10 @@ func (s *Server) callSearch(ctx context.Context, argsRaw []byte) callToolResult 
 		return toolError("subarea requires area")
 	}
 
-	var res searchdb.SearchResult
+	var (
+		res     searchdb.SearchResult
+		usedEng *searchdb.Engine
+	)
 	if err := s.read(ctx, func(eng *searchdb.Engine) error {
 		var err error
 		res, err = eng.Search(searchdb.SearchQuery{
@@ -503,10 +527,14 @@ func (s *Server) callSearch(ctx context.Context, argsRaw []byte) callToolResult 
 			Limit:           args.Limit,
 			Offset:          args.Offset,
 		})
+		if err == nil {
+			usedEng = eng
+		}
 		return err
 	}); err != nil {
 		return toolError(err.Error())
 	}
+	s.setLastListEngine(usedEng)
 	return toolJSON(res)
 }
 
@@ -521,12 +549,27 @@ func (s *Server) callGetDecl(ctx context.Context, argsRaw []byte) callToolResult
 	if err != nil {
 		return toolError(err.Error())
 	}
-	var res *searchdb.DeclDetailResult
+	expectedEng := s.getLastListEngine()
+	var (
+		res       *searchdb.DeclDetailResult
+		firstEng  *searchdb.Engine
+		staleSwap bool
+	)
 	if err := s.read(ctx, func(eng *searchdb.Engine) error {
+		if firstEng == nil {
+			firstEng = eng
+		}
+		if eng != firstEng || (expectedEng != nil && eng != expectedEng) {
+			staleSwap = true
+			return errStaleDeclID
+		}
 		var err error
 		res, err = eng.DeclDetail(id)
 		return err
 	}); err != nil {
+		if staleSwap {
+			return toolError(errStaleDeclID.Error())
+		}
 		return toolError(err.Error())
 	}
 	return toolJSON(res)
@@ -570,10 +613,16 @@ func (s *Server) callGetModule(ctx context.Context, argsRaw []byte) callToolResu
 	if name == "" {
 		return toolError("module is required")
 	}
-	var res searchdb.ModuleResult
+	var (
+		res     searchdb.ModuleResult
+		usedEng *searchdb.Engine
+	)
 	if err := s.read(ctx, func(eng *searchdb.Engine) error {
 		var err error
 		res, err = eng.Module(name)
+		if err == nil {
+			usedEng = eng
+		}
 		return err
 	}); err != nil {
 		return toolError(err.Error())
@@ -581,6 +630,7 @@ func (s *Server) callGetModule(ctx context.Context, argsRaw []byte) callToolResu
 	if len(res.Decls) == 0 {
 		return toolError(fmt.Sprintf("module %q not found", name))
 	}
+	s.setLastListEngine(usedEng)
 	return toolJSON(res)
 }
 
@@ -596,14 +646,21 @@ func (s *Server) callGetPaper(ctx context.Context, argsRaw []byte) callToolResul
 	if id == "" {
 		return toolError("paper_id is required")
 	}
-	var res *searchdb.PaperDetailResult
+	var (
+		res     *searchdb.PaperDetailResult
+		usedEng *searchdb.Engine
+	)
 	if err := s.read(ctx, func(eng *searchdb.Engine) error {
 		var err error
 		res, err = eng.PaperDetail(id, args.Limit)
+		if err == nil {
+			usedEng = eng
+		}
 		return err
 	}); err != nil {
 		return toolError(err.Error())
 	}
+	s.setLastListEngine(usedEng)
 	return toolJSON(res)
 }
 

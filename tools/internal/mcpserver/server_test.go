@@ -687,3 +687,153 @@ func TestServer_NewWithReaderStaleRetryAndErrorPropagation(t *testing.T) {
 		}
 	}
 }
+
+func buildSingleRepoEngine(t *testing.T, commitSHA, leanBody string) *searchdb.Engine {
+	t.Helper()
+	repoDir := filepath.Join(t.TempDir(), "formal-papers")
+	mustWrite := func(rel, content string) {
+		t.Helper()
+		full := filepath.Join(repoDir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mustWrite("scripts/canonical_l2_taxonomy.json", `{"schema_version":1,"areas":{"Algebra":{}}}`)
+	mustWrite("PaperLib/Algebra/Lie/Bialgebra.lean", leanBody)
+
+	workDir := filepath.Join(t.TempDir(), "workdb")
+	if _, err := searchdb.BuildIndex(searchdb.BuildOptions{
+		RepoDir:   repoDir,
+		WorkDir:   workDir,
+		CommitSHA: commitSHA,
+		Workers:   2,
+	}); err != nil {
+		t.Fatalf("BuildIndex: %v", err)
+	}
+	eng, err := searchdb.OpenEngine(workDir)
+	if err != nil {
+		t.Fatalf("OpenEngine: %v", err)
+	}
+	return eng
+}
+
+func TestServer_GetDeclRejectsStaleNumericIDAfterRefresh(t *testing.T) {
+	eng1 := buildSingleRepoEngine(t, "1111111111111111", `module
+namespace PaperLib.Algebra.Lie
+
+/-- A Lie bialgebra structure over a commutative ring. -/
+structure LieBialgebra (R L : Type*) where
+  cobracket : L → L
+
+end PaperLib.Algebra.Lie
+`)
+	defer func() { _ = eng1.Close() }()
+
+	// Insert a new declaration BEFORE LieBialgebra so sequential nextID++ shifts IDs.
+	eng2 := buildSingleRepoEngine(t, "2222222222222222", `module
+namespace PaperLib.Algebra.Lie
+
+/-- Newly inserted declaration shifting subsequent IDs. -/
+theorem aaa_inserted_before (x : Nat) : x = x := rfl
+
+/-- A Lie bialgebra structure over a commutative ring. -/
+structure LieBialgebra (R L : Type*) where
+  cobracket : L → L
+
+end PaperLib.Algebra.Lie
+`)
+	defer func() { _ = eng2.Close() }()
+
+	// Confirm the shifted ID actually points to the wrong declaration on eng2.
+	search1, err := eng1.Search(searchdb.SearchQuery{Q: "LieBialgebra", Limit: 5})
+	if err != nil || len(search1.Hits) == 0 {
+		t.Fatalf("eng1 search LieBialgebra: res=%+v err=%v", search1, err)
+	}
+	oldID := search1.Hits[0].ID
+	shifted, err := eng2.DeclDetail(oldID)
+	if err != nil {
+		t.Fatalf("eng2 DeclDetail(%d): %v", oldID, err)
+	}
+	if shifted.Decl.Short == "LieBialgebra" {
+		t.Fatalf("test fixture did not shift decl_id=%d across generations", oldID)
+	}
+
+	// Case 1: Refresh happens DURING frontier_math_get_decl replay (eng1 -> eng2).
+	replaySrv := NewWithReader(func(_ context.Context, fn func(*searchdb.Engine) error) error {
+		_ = fn(eng1)
+		return fn(eng2)
+	})
+	declReq, _ := json.Marshal(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      "replay-decl",
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name":      "frontier_math_get_decl",
+			"arguments": map[string]any{"decl_id": oldID},
+		},
+	})
+	resps := runSession(t, replaySrv, string(declReq))
+	ctrReplay := decodeToolResult(t, resps[0])
+	if !ctrReplay.IsError || !strings.Contains(ctrReplay.Content[0].Text, "snapshot refreshed") {
+		t.Fatalf("expected stale-ID error on replay across refresh, got %+v", ctrReplay)
+	}
+
+	// Case 2: Refresh happens BETWEEN search (eng1) and get_decl (eng2).
+	active := eng1
+	swapSrv := NewWithReader(func(_ context.Context, fn func(*searchdb.Engine) error) error {
+		return fn(active)
+	})
+	resps = runSession(t, swapSrv,
+		`{"jsonrpc":"2.0","id":"search-g1","method":"tools/call","params":{"name":"frontier_math_search","arguments":{"q":"LieBialgebra","limit":5}}}`,
+	)
+	ctrSearch1 := decodeToolResult(t, resps[0])
+	if ctrSearch1.IsError {
+		t.Fatalf("search-g1 error: %+v", ctrSearch1)
+	}
+
+	// Another tool refreshes the session to eng2.
+	active = eng2
+	resps = runSession(t, swapSrv, string(declReq))
+	ctrStale := decodeToolResult(t, resps[0])
+	if !ctrStale.IsError || !strings.Contains(ctrStale.Content[0].Text, "snapshot refreshed") {
+		t.Fatalf("expected stale-ID error after session refresh between search and get_decl, got %+v", ctrStale)
+	}
+
+	// Re-running search on eng2 refreshes the tracked generation and allows the new ID.
+	resps = runSession(t, swapSrv,
+		`{"jsonrpc":"2.0","id":"search-g2","method":"tools/call","params":{"name":"frontier_math_search","arguments":{"q":"LieBialgebra","limit":5}}}`,
+	)
+	ctrSearch2 := decodeToolResult(t, resps[0])
+	if ctrSearch2.IsError {
+		t.Fatalf("search-g2 error: %+v", ctrSearch2)
+	}
+	var res2 searchdb.SearchResult
+	if err := json.Unmarshal([]byte(ctrSearch2.Content[0].Text), &res2); err != nil {
+		t.Fatalf("unmarshal search-g2: %v", err)
+	}
+	newID := res2.Hits[0].ID
+	newDeclReq, _ := json.Marshal(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      "new-decl",
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name":      "frontier_math_get_decl",
+			"arguments": map[string]any{"decl_id": newID},
+		},
+	})
+	resps = runSession(t, swapSrv, string(newDeclReq))
+	ctrNew := decodeToolResult(t, resps[0])
+	if ctrNew.IsError {
+		t.Fatalf("expected get_decl(%d) after re-search to succeed, got %+v", newID, ctrNew)
+	}
+	var gotDetail searchdb.DeclDetailResult
+	if err := json.Unmarshal([]byte(ctrNew.Content[0].Text), &gotDetail); err != nil {
+		t.Fatalf("unmarshal new-decl: %v", err)
+	}
+	if gotDetail.Decl.Short != "LieBialgebra" {
+		t.Fatalf("expected LieBialgebra after re-search, got %q", gotDetail.Decl.Short)
+	}
+}
