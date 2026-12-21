@@ -103,6 +103,13 @@ class GcR2Tests(unittest.TestCase):
         resp = self.s3.list_objects_v2(Bucket=PROD_BUCKET)
         return {item["Key"] for item in resp.get("Contents", [])}
 
+    def put_previous(self, sid):
+        self.s3.put_object(
+            Bucket=PROD_BUCKET,
+            Key=PREVIOUS_POINTER,
+            Body=json.dumps({"snapshot_id": sid}).encode(),
+        )
+
     def test_1_dry_run_reports_exact_plan_and_deletes_zero(self):
         old_time = self.now - timedelta(days=10)
         new_time = self.now - timedelta(days=1)
@@ -122,6 +129,7 @@ class GcR2Tests(unittest.TestCase):
             last_modified=new_time,
             make_active=True,
         )
+        self.put_previous("PREV")
         _wrap_last_modified(self.s3, self.times, self.now)
         before = self.list_keys()
         plan = gc(self.s3, PROD_BUCKET, grace_days=7, apply=False, now=self.now)
@@ -162,6 +170,7 @@ class GcR2Tests(unittest.TestCase):
             last_modified=t1,
             make_active=True,
         )
+        self.put_previous("SNAPB")
         _wrap_last_modified(self.s3, self.times, self.now)
 
         deleted_order = []
@@ -231,6 +240,7 @@ class GcR2Tests(unittest.TestCase):
             last_modified=new_time,
             make_active=True,
         )
+        self.put_previous("PREV")
         # Keep the shared object aged past grace_days to prove keep_keys protects it.
         self.times[shared_key] = old_time
         _wrap_last_modified(self.s3, self.times, self.now)
@@ -258,6 +268,7 @@ class GcR2Tests(unittest.TestCase):
             last_modified=new_time,
             make_active=True,
         )
+        self.put_previous("PREV")
         _wrap_last_modified(self.s3, self.times, self.now)
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -389,6 +400,7 @@ class GcR2Tests(unittest.TestCase):
             last_modified=t_young3,
         )
         young3_unique_key = [k for k in young3_objs if k.endswith("value-l0-3.log")][0]
+        self.put_previous("PREV")
         _wrap_last_modified(self.s3, self.times, self.now)
 
         # Compute exact deduplicated size of {ACTIVE, PREV}.
@@ -416,6 +428,7 @@ class GcR2Tests(unittest.TestCase):
         self.assertEqual(plan["dropped_snapshots"], ["YOUNG3", "OLD"])
         self.assertIn(old_unique_key, plan["delete_object_keys"])
         self.assertNotIn(young3_unique_key, plan["delete_object_keys"])
+        self.assertGreater(plan["budget_excess_bytes"], 0)
         remaining = self.list_keys()
         self.assertIn(young3_unique_key, remaining)
         self.assertNotIn(old_unique_key, remaining)
@@ -430,6 +443,7 @@ class GcR2Tests(unittest.TestCase):
         self.put_snapshot("ZZZOLD", [("value-l0-1.log", b"z")], last_modified=t_oldest)
         self.put_snapshot("AAAPREV", [("value-l0-1.log", b"a")], last_modified=t_middle)
         self.put_snapshot("MMMACTIVE", [("value-l0-1.log", b"m")], last_modified=t_newest, make_active=True)
+        self.put_previous("AAAPREV")
         _wrap_last_modified(self.s3, self.times, self.now)
 
         plan = gc(self.s3, PROD_BUCKET, grace_days=7, apply=False, now=self.now)
@@ -527,6 +541,7 @@ class GcR2Tests(unittest.TestCase):
             last_modified=new_time,
             make_active=True,
         )
+        self.put_previous("PREV")
         _wrap_last_modified(self.s3, self.times, self.now)
 
         # Simulate a concurrent publisher flipping root manifest.json to OLD right before Phase 1 deletes.
@@ -700,6 +715,7 @@ class GcR2Tests(unittest.TestCase):
             last_modified=new_time,
             make_active=True,
         )
+        self.put_previous("PREV")
         _wrap_last_modified(self.s3, self.times, self.now)
 
         real_delete = self.s3.delete_objects
@@ -724,6 +740,78 @@ class GcR2Tests(unittest.TestCase):
 
         gc(self.s3, PROD_BUCKET, grace_days=7, apply=True, now=self.now)
         self.assertNotIn("snapshots/OLD/manifest.json", self.list_keys())
+
+    def test_17_retry_after_pre_flip_failure_preserves_prior_or_deletes_pending(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root_a, root_b, root_c = Path(tmp) / "A", Path(tmp) / "B", Path(tmp) / "C"
+            fixture(root_a, "SNAPA")
+            fixture(root_b, "SNAPB")
+            fixture(root_c, "SNAPC")
+            publish(self.s3, root_a, "empty", 8000, True, bucket=PROD_BUCKET)
+
+            # First transition SNAPA -> SNAPB fails before root manifest.json flip.
+            real_put = self.s3.put_object
+
+            def fail_pointer(**kwargs):
+                if kwargs["Key"] == POINTER:
+                    raise RuntimeError("simulated pre-flip failure")
+                return real_put(**kwargs)
+
+            self.s3.put_object = fail_pointer
+            with self.assertRaisesRegex(RuntimeError, "pre-flip"):
+                publish(self.s3, root_b, "SNAPA", 8000, True, bucket=PROD_BUCKET)
+            self.s3.put_object = real_put
+
+            # Retrying active SNAPA must delete previous_snapshot.json (no prior rollback target).
+            publish(self.s3, root_a, "SNAPA", 8000, True, bucket=PROD_BUCKET)
+            self.assertNotIn(PREVIOUS_POINTER, self.list_keys())
+
+            # Complete SNAPA -> SNAPB, then fail SNAPB -> SNAPC before root manifest.json flip.
+            publish(self.s3, root_b, "SNAPA", 8000, True, bucket=PROD_BUCKET)
+            self.s3.put_object = fail_pointer
+            with self.assertRaisesRegex(RuntimeError, "pre-flip"):
+                publish(self.s3, root_c, "SNAPB", 8000, True, bucket=PROD_BUCKET)
+            self.s3.put_object = real_put
+
+            # Retrying active SNAPB must clear pending_previous and preserve SNAPA (NOT SNAPB).
+            publish(self.s3, root_b, "SNAPB", 8000, True, bucket=PROD_BUCKET)
+            prev_doc = json.loads(
+                self.s3.get_object(Bucket=PROD_BUCKET, Key=PREVIOUS_POINTER)["Body"].read()
+            )
+            self.assertEqual(prev_doc, {"snapshot_id": "SNAPA"})
+
+            # Ordinary GC now succeeds and pins SNAPA & SNAPB.
+            _wrap_last_modified(self.s3, self.times, self.now)
+            plan = gc(self.s3, PROD_BUCKET, grace_days=7, apply=True, now=self.now)
+            self.assertIn("SNAPA", plan["kept_snapshots"])
+            self.assertIn("SNAPB", plan["kept_snapshots"])
+
+    def test_18_ambiguous_history_without_previous_pointer_fails_closed(self):
+        old_time = self.now - timedelta(days=20)
+        mid_time = self.now - timedelta(days=10)
+        new_time = self.now - timedelta(days=1)
+        self.put_snapshot(
+            "OLD", [("value-l0-1.log", b"old-data")],
+            created_at_utc=old_time.isoformat().replace("+00:00", "Z"),
+            last_modified=old_time,
+        )
+        self.put_snapshot(
+            "PREV", [("value-l0-1.log", b"prev-data")],
+            created_at_utc=mid_time.isoformat().replace("+00:00", "Z"),
+            last_modified=mid_time,
+        )
+        self.put_snapshot(
+            "ACTIVE", [("value-l0-1.log", b"active-data")],
+            created_at_utc=new_time.isoformat().replace("+00:00", "Z"),
+            last_modified=new_time,
+            make_active=True,
+        )
+        _wrap_last_modified(self.s3, self.times, self.now)
+
+        before = self.list_keys()
+        with self.assertRaisesRegex(ValueError, "ambiguous snapshot history"):
+            gc(self.s3, PROD_BUCKET, grace_days=7, apply=True, now=self.now)
+        self.assertEqual(self.list_keys(), before)
 
 
 if __name__ == "__main__":

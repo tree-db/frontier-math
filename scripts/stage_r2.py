@@ -93,10 +93,19 @@ def publish(client, root, expected, budget, apply=False, bucket=BUCKET, limit=LI
         prior_obj = client.get_object(Bucket=bucket, Key=PREVIOUS_POINTER)
         prior_doc = json.loads(prior_obj["Body"].read())
         if isinstance(prior_doc, dict) and isinstance(prior_doc.get("pending_previous"), str):
-            reconciled = json.dumps({"snapshot_id": prior_doc["pending_previous"]}).encode()
-            client.put_object(Bucket=bucket, Key=PREVIOUS_POINTER, Body=reconciled,
-                              ContentType="application/json", CacheControl="no-cache",
-                              IfMatch=prior_obj["ETag"])
+            pending_prev = prior_doc["pending_previous"]
+            if pending_prev != current:
+                reconciled = json.dumps({"snapshot_id": pending_prev}).encode()
+                client.put_object(Bucket=bucket, Key=PREVIOUS_POINTER, Body=reconciled,
+                                  ContentType="application/json", CacheControl="no-cache",
+                                  IfMatch=prior_obj["ETag"])
+            elif isinstance(prior_doc.get("snapshot_id"), str):
+                reconciled = json.dumps({"snapshot_id": prior_doc["snapshot_id"]}).encode()
+                client.put_object(Bucket=bucket, Key=PREVIOUS_POINTER, Body=reconciled,
+                                  ContentType="application/json", CacheControl="no-cache",
+                                  IfMatch=prior_obj["ETag"])
+            else:
+                client.delete_object(Bucket=bucket, Key=PREVIOUS_POINTER)
     print(f"verified pointer {sid} in {bucket}")
 
 

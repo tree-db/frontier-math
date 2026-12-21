@@ -192,7 +192,13 @@ def _delete_keys(client, bucket, keys, pre_batch_check=None):
 
 def gc(client, bucket, grace_days=7, max_bytes=None, protect_keys=None, apply=False, now=None,
        previous_id=None):
-    """Plan and optionally apply two-phase grace-window GC on an R2 snapshot bucket."""
+    """Plan and optionally apply two-phase grace-window GC on an R2 snapshot bucket.
+
+    When set, `max_bytes` trims droppable older snapshot references while always
+    retaining `{active, previous}`, `protect_keys`, and young unreferenced
+    `objects/*` (`LastModified >= now - grace_days`). Any remaining excess over
+    `max_bytes` is reported in `budget_excess_bytes`.
+    """
     if bucket not in ALLOWED_BUCKETS:
         raise ValueError(f"unsupported bucket {bucket}")
     if grace_days < 0:
@@ -305,6 +311,10 @@ def gc(client, bucket, grace_days=7, max_bytes=None, protect_keys=None, apply=Fa
             )
         resolved_previous_id = prev_pointer_id
     else:
+        if len(other_ids) >= 2:
+            raise ValueError(
+                f"{PREVIOUS_POINTER} missing with ambiguous snapshot history; pass --previous-id"
+            )
         resolved_previous_id = other_ids[0] if other_ids else None
 
     pinned_ids = {active_id}
@@ -359,6 +369,7 @@ def gc(client, bucket, grace_days=7, max_bytes=None, protect_keys=None, apply=Fa
     deleted_set = set(delete_snapshot_keys) | set(delete_object_keys)
     reclaim_bytes = sum(objects[key]["Size"] for key in deleted_set)
     retained_bytes = sum(item["Size"] for key, item in objects.items() if key not in deleted_set)
+    budget_excess_bytes = max(0, retained_bytes - max_bytes) if max_bytes is not None else 0
 
     # 7. Report plan and apply only when explicitly requested.
     summary = {
@@ -369,6 +380,7 @@ def gc(client, bucket, grace_days=7, max_bytes=None, protect_keys=None, apply=Fa
         "delete_object_keys": delete_object_keys,
         "reclaim_bytes": reclaim_bytes,
         "retained_bytes": retained_bytes,
+        "budget_excess_bytes": budget_excess_bytes,
         "applied": bool(apply),
     }
     print(json.dumps(summary, indent=2))
@@ -403,7 +415,9 @@ if __name__ == "__main__":
     parser.add_argument("--grace-days", type=float, default=7,
                         help="minimum age in days before unreferenced snapshots/objects may be deleted")
     parser.add_argument("--max-bytes", type=int, default=None,
-                        help="maximum deduplicated retained bytes (never drops active or previous)")
+                        help="trim droppable older snapshot references toward this deduplicated byte target "
+                             "(always retains active, previous, protected keys, and young unreferenced objects; "
+                             "reports any excess in budget_excess_bytes)")
     parser.add_argument("--previous-id", default=None,
                         help="explicit snapshot ID to pin as rollback target instead of previous_snapshot.json/newest")
     parser.add_argument("--protect-keys-from", type=Path, default=None,
