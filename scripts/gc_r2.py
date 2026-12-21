@@ -226,10 +226,17 @@ def gc(client, bucket, grace_days=7, max_bytes=None, protect_keys=None, apply=Fa
             raise ValueError(f"corrupt previous pointer {PREVIOUS_POINTER}") from exc
         if not isinstance(prev_doc, dict):
             raise ValueError(f"invalid previous pointer {PREVIOUS_POINTER}")
-        candidate = prev_doc.get("snapshot_id")
-        if not isinstance(candidate, str) or not SNAPSHOT_ID_RE.fullmatch(candidate):
-            raise ValueError(f"invalid snapshot_id in {PREVIOUS_POINTER}")
-        prev_pointer_id = candidate
+        if "pending_previous" in prev_doc and previous_id is None:
+            raise ValueError(
+                f"incomplete publication transition: pending_previous present in {PREVIOUS_POINTER}"
+            )
+        if "snapshot_id" in prev_doc:
+            candidate = prev_doc["snapshot_id"]
+            if not isinstance(candidate, str) or not SNAPSHOT_ID_RE.fullmatch(candidate):
+                raise ValueError(f"invalid snapshot_id in {PREVIOUS_POINTER}")
+            prev_pointer_id = candidate
+        elif previous_id is None:
+            raise ValueError(f"missing snapshot_id in {PREVIOUS_POINTER}")
 
     # 2. Enumerate bucket objects.
     pages = client.get_paginator("list_objects_v2").paginate(Bucket=bucket)
@@ -281,7 +288,15 @@ def gc(client, bucket, grace_days=7, max_bytes=None, protect_keys=None, apply=Fa
         if previous_id not in snapshots:
             raise ValueError(f"--previous-id {previous_id} missing from snapshots/")
         resolved_previous_id = previous_id
-    elif prev_pointer_id is not None and prev_pointer_id != active_id and prev_pointer_id in snapshots:
+    elif prev_pointer_id is not None:
+        if prev_pointer_id == active_id:
+            raise ValueError(
+                f"previous pointer {PREVIOUS_POINTER} equals active snapshot {active_id}"
+            )
+        if prev_pointer_id not in snapshots:
+            raise ValueError(
+                f"previous pointer {PREVIOUS_POINTER} references missing snapshot {prev_pointer_id}"
+            )
         resolved_previous_id = prev_pointer_id
     else:
         resolved_previous_id = other_ids[0] if other_ids else None

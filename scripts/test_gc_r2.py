@@ -556,6 +556,79 @@ class GcR2Tests(unittest.TestCase):
         for key in old_objs:
             self.assertIn(key, self.list_keys())
 
+    def test_13_incomplete_transition_pending_previous_fails_closed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root_a, root_b, root_c = Path(tmp) / "A", Path(tmp) / "B", Path(tmp) / "C"
+            fixture(root_a, "SNAPA")
+            fixture(root_b, "SNAPB")
+            fixture(root_c, "SNAPC")
+            publish(self.s3, root_a, "empty", 8000, True, bucket=PROD_BUCKET)
+            publish(self.s3, root_b, "SNAPA", 8000, True, bucket=PROD_BUCKET)
+
+            # Inject failure on the post-flip previous_snapshot.json clear during SNAPC publish.
+            real_put = self.s3.put_object
+            prev_puts = {"count": 0}
+
+            def fail_clear(**kwargs):
+                if kwargs["Key"] == PREVIOUS_POINTER:
+                    prev_puts["count"] += 1
+                    if prev_puts["count"] == 2:
+                        raise RuntimeError("simulated crash before clearing pending_previous")
+                return real_put(**kwargs)
+
+            self.s3.put_object = fail_clear
+            with self.assertRaisesRegex(RuntimeError, "simulated crash"):
+                publish(self.s3, root_c, "SNAPB", 8000, True, bucket=PROD_BUCKET)
+            self.s3.put_object = real_put
+
+        pending_doc = json.loads(
+            self.s3.get_object(Bucket=PROD_BUCKET, Key=PREVIOUS_POINTER)["Body"].read()
+        )
+        self.assertEqual(pending_doc, {"snapshot_id": "SNAPA", "pending_previous": "SNAPB"})
+
+        # Age SNAPA past grace_days; GC must fail closed with 0 deletions due to pending_previous.
+        old_time = self.now - timedelta(days=20)
+        self.times["snapshots/SNAPA/manifest.json"] = old_time
+        self.times["snapshots/SNAPA/meta.tar.zst"] = old_time
+        _wrap_last_modified(self.s3, self.times, self.now)
+
+        before = self.list_keys()
+        with self.assertRaisesRegex(ValueError, "pending_previous"):
+            gc(self.s3, PROD_BUCKET, grace_days=7, apply=True, now=self.now)
+        self.assertEqual(self.list_keys(), before)
+        self.assertIn("snapshots/SNAPB/manifest.json", self.list_keys())
+
+    def test_14_previous_pointer_missing_manifest_fails_closed(self):
+        old_time = self.now - timedelta(days=20)
+        mid_time = self.now - timedelta(days=10)
+        new_time = self.now - timedelta(days=1)
+        self.put_snapshot(
+            "OLD", [("value-l0-1.log", b"old-data")],
+            created_at_utc=old_time.isoformat().replace("+00:00", "Z"),
+            last_modified=old_time,
+        )
+        self.put_snapshot(
+            "OTHER", [("value-l0-1.log", b"other-data")],
+            created_at_utc=mid_time.isoformat().replace("+00:00", "Z"),
+            last_modified=mid_time,
+        )
+        self.put_snapshot(
+            "ACTIVE", [("value-l0-1.log", b"active-data")],
+            created_at_utc=new_time.isoformat().replace("+00:00", "Z"),
+            last_modified=new_time,
+            make_active=True,
+        )
+        self.s3.put_object(
+            Bucket=PROD_BUCKET, Key=PREVIOUS_POINTER,
+            Body=json.dumps({"snapshot_id": "MISSING"}).encode(),
+        )
+        _wrap_last_modified(self.s3, self.times, self.now)
+
+        before = self.list_keys()
+        with self.assertRaisesRegex(ValueError, "missing snapshot MISSING"):
+            gc(self.s3, PROD_BUCKET, grace_days=7, apply=True, now=self.now)
+        self.assertEqual(self.list_keys(), before)
+
 
 if __name__ == "__main__":
     unittest.main()

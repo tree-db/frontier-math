@@ -47,11 +47,19 @@ def publish(client, root, expected, budget, apply=False, bucket=BUCKET, limit=LI
     if expected != current:
         raise ValueError(f"expected {expected}, found {current}")
     prev_raw = None
+    pending_raw = None
     if current != "empty" and current != sid:
-        prev_raw = json.dumps({"snapshot_id": current}).encode()
+        prev_doc = {"snapshot_id": current}
+        prev_raw = json.dumps(prev_doc).encode()
+        pending_doc = {"pending_previous": current}
+        if PREVIOUS_POINTER in existing:
+            prior = json.loads(client.get_object(Bucket=bucket, Key=PREVIOUS_POINTER)["Body"].read())
+            if isinstance(prior, dict) and isinstance(prior.get("snapshot_id"), str):
+                pending_doc["snapshot_id"] = prior["snapshot_id"]
+        pending_raw = json.dumps(pending_doc).encode()
     planned = {**existing, **{k: v[0] for k, v in entries.items()}, POINTER: len(raw)}
     if prev_raw is not None:
-        planned[PREVIOUS_POINTER] = len(prev_raw)
+        planned[PREVIOUS_POINTER] = max(len(prev_raw), len(pending_raw))
     size = sum(planned.values())
     if size > budget:
         raise ValueError(f"need {size} bytes, bucket budget {budget}")
@@ -71,6 +79,9 @@ def publish(client, root, expected, budget, apply=False, bucket=BUCKET, limit=LI
                 check.update(chunk)
         if obj["ContentLength"] != length or check.hexdigest() != sha:
             raise ValueError(f"remote mismatch {key}")
+    if pending_raw is not None:
+        client.put_object(Bucket=bucket, Key=PREVIOUS_POINTER, Body=pending_raw,
+                          ContentType="application/json", CacheControl="no-cache")
     client.put_object(Bucket=bucket, Key=POINTER, Body=raw, ContentType="application/json",
                       CacheControl="no-cache", **condition)
     if client.get_object(Bucket=bucket, Key=POINTER)["Body"].read() != raw:
