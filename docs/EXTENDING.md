@@ -39,7 +39,7 @@ Loaded by `web/app.js` and merged over `DEFAULT_SEARCH_CONFIG`. Missing or unrea
 | `branding` | `object` | `{title, shortName, ariaLabel, poweredBy, description}` applied to `<title>`, meta description, and header controls. |
 | `urls` | `object` | `{site, parent, repo, releaseTag, releaseApi, manifest, skill}`. **`urls.manifest` defaults to the relative path `"./release/v1/manifest.json"`** and is resolved against `window.location.href` via `resolveManifestUrl`. |
 | `facets` | `object` | UI labels for `{searchMode, lab, repo, corrections, area, author, kind, sort}`. |
-| `plugins` | `string[]` | Optional frontend plugin identifiers (e.g. `["lean-proof-graph"]`; omit or use `[]` for non-Lean corpora). |
+| `plugins` | `string[]` | Optional frontend plugin identifiers (e.g. `["lean-proof-graph"]`). Omitting `plugins` inherits the default `["lean-proof-graph"]` list; non-Lean deployments must explicitly set `"plugins": []`. |
 
 ## 2. Feeding documents: `documents.jsonl` or custom `Adapter`
 
@@ -69,7 +69,9 @@ Behavior guarantees in `JSONLAdapter`:
 
 ### 2.2 Implementing a custom `Adapter`
 
-When your corpus does not start as JSONL, implement the `objsearch.Adapter` interface:
+> **Note (Go `internal/` package restriction):** `tools/internal/objsearch` lives under an `internal/` path inside the `github.com/snissn/frontier-math/tools` Go module (`tools/go.mod`). Go restricts importing it to packages within that module tree. Custom Go adapters importing `objsearch` must currently live inside `frontier-math/tools`. **For sibling repositories, export `documents.jsonl` (Section 2.1)** until a public shared package is available.
+
+When your corpus does not start as JSONL (and your adapter lives inside `frontier-math/tools`), implement the `objsearch.Adapter` interface:
 
 ```go
 package mycorpus
@@ -115,7 +117,7 @@ Keep changes to sibling repositories in their own PRs; do not push cross-repo ed
    - `id` (e.g. `"lean-us-law-index"`), `name`, `site_url`, `repo_url`, and a `url_template` targeting statute pages (e.g. `"/statute/{slug}"`).
    - `facets` covering statutory dimensions (e.g. `title`, `chapter`, `topic`).
    - `tabs` for search and browse views.
-2. Export statutes as `documents.jsonl` (or wrap the existing parser in an `objsearch.Adapter`):
+2. Export statutes as `documents.jsonl` (or wrap the existing parser in an `objsearch.Adapter` within `frontier-math/tools` due to Go `internal/` visibility):
    - Map canonical citation to `id`, heading to `title`, section text to `body`, summary/snippet to `summary`, statutory hierarchy to `facets`, and cross-citations to `links`.
    - Keep Lean-specific metadata in `extra`.
 3. Update the static `web/search.config.json` with US Law branding, `storeName`, `urls` (keeping `urls.manifest` at `"./release/v1/manifest.json"` unless hosting the manifest externally), and facet labels.
@@ -128,7 +130,7 @@ Keep changes to sibling repositories in their own PRs; do not push cross-repo ed
    - `id` (e.g. `"pequalnp-index"`), `name`, `site_url`, `repo_url`, and a `url_template` targeting proof/paper entries (e.g. `"/entry/{slug}"`).
    - `facets` for domain-specific filters (e.g. `category`, `status`, `author`, `year`).
    - `tabs` matching the site navigation.
-2. Export entries to `documents.jsonl` (or implement an `objsearch.Adapter`):
+2. Export entries to `documents.jsonl` (or implement an `objsearch.Adapter` within `frontier-math/tools` due to Go `internal/` visibility):
    - Populate `id`, `title`, `kind`, `summary`, `body`, `tags`, `author`, `source`, `facets`, and `links` for citation/dependency edges.
    - Store complexity-specific or proof-status fields in `extra`.
 3. Update `web/search.config.json` with project branding, a unique `storeName` (to avoid OPFS cache collisions with other Object-Storage Search deployments), `urls` (retaining `"./release/v1/manifest.json"` default when co-hosted), and domain facet labels.

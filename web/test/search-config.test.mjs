@@ -33,6 +33,7 @@ function makeClassList() {
 
 function makeElement(id = "") {
   const attrs = new Map();
+  const listeners = new Map();
   return {
     id,
     href: "",
@@ -47,8 +48,17 @@ function makeElement(id = "") {
     options: [],
     style: { setProperty() {}, removeProperty() {} },
     classList: makeClassList(),
-    addEventListener() {},
-    removeEventListener() {},
+    addEventListener(type, fn) {
+      if (!listeners.has(type)) listeners.set(type, []);
+      listeners.get(type).push(fn);
+    },
+    removeEventListener(type, fn) {
+      if (!listeners.has(type)) return;
+      listeners.set(type, listeners.get(type).filter(f => f !== fn));
+    },
+    dispatchEvent(type) {
+      for (const fn of listeners.get(type) || []) fn();
+    },
     setAttribute(k, v) { attrs.set(k, String(v)); },
     getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
     removeAttribute(k) { attrs.delete(k); },
@@ -343,6 +353,7 @@ test("startup awaits search.config.json and applies branding, facets, store, and
   assert.equal(env.metaDesc.getAttribute("content"), "Searchable bio formalizations.");
   assert.equal(env.getEl("brand-reset").textContent, "Bio Search");
   assert.equal(env.getEl("brand-reset").getAttribute("aria-label"), "Bio Search home");
+  assert.equal(env.getEl("header-repo-link").href, "https://github.com/example/bio-search");
   assert.equal(env.getEl("header-release-link").href, "https://github.com/example/bio-search/releases/tag/latest");
   assert.equal(env.skillLink.href, "https://example.com/bio/SKILL.md");
   assert.equal(env.getEl("copy-skill-btn").dataset.skillUrl, "https://example.com/bio/SKILL.md");
@@ -438,4 +449,81 @@ test("loadSearchConfig falls back to built-in relative defaults on offline/error
     const loaded = await loadSearchConfig("./search.config.json");
     assert.deepEqual(JSON.parse(JSON.stringify(loaded)), builtInDefaultConfig, `fallback mismatch for case: ${label}`);
   }
+});
+
+test("loadSearchConfig rejects invalid nested urls.manifest overrides and retains relative default", async () => {
+  const badValues = [
+    ["null", null],
+    ["empty string", ""],
+    ["whitespace", "   "],
+    ["number", 42],
+    ["malformed url", "http://["],
+  ];
+
+  for (const [label, badManifest] of badValues) {
+    const env = loadAppForConfig(async (url) => {
+      if (String(url).includes("search.config.json")) {
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: () => null },
+          json: async () => ({
+            id: "custom-app",
+            urls: { manifest: badManifest },
+          }),
+        };
+      }
+      return { ok: false, status: 404, headers: { get: () => null }, json: async () => ({}) };
+    }, { href: "https://example.com/sub/" });
+
+    await flushMicrotasks(25);
+    const loaded = await env.loadSearchConfig("./search.config.json");
+    assert.equal(loaded.urls.manifest, "./release/v1/manifest.json", `expected default manifest for ${label}`);
+    const hydrateMsg = env.workerMessages.find(m => m.op === "hydrate");
+    assert.ok(hydrateMsg, `expected hydrate message for ${label}`);
+    assert.equal(
+      hydrateMsg.manifestUrl,
+      "https://example.com/sub/release/v1/manifest.json",
+      `expected relative default manifestUrl for ${label}`
+    );
+  }
+});
+
+test("resync is disabled and ignored until search.config.json has loaded", async () => {
+  let resolveConfig;
+  const configPromise = new Promise(resolve => { resolveConfig = resolve; });
+
+  const env = loadAppForConfig(async (url) => {
+    if (String(url).includes("search.config.json")) {
+      return configPromise;
+    }
+    return { ok: false, status: 404, headers: { get: () => null }, json: async () => ({}) };
+  }, { href: "https://example.com/app/" });
+
+  // Synchronously disabled before config fetch completes.
+  assert.equal(env.getEl("resync-btn").disabled, true);
+
+  // Early click must not trigger clearCache or hydrate with defaults.
+  env.getEl("resync-btn").dispatchEvent("click");
+  await flushMicrotasks(10);
+  assert.equal(env.workerMessages.length, 0);
+
+  // Resolve deferred config and verify startup hydrates with custom store & manifest.
+  resolveConfig({
+    ok: true,
+    status: 200,
+    headers: { get: () => null },
+    json: async () => ({
+      id: "deferred-app",
+      storeName: "deferred-store-v3",
+      urls: { manifest: "./custom/manifest.json" },
+    }),
+  });
+  await flushMicrotasks(30);
+
+  const hydrateMsg = env.workerMessages.find(m => m.op === "hydrate");
+  assert.ok(hydrateMsg, "expected hydrate after config resolves");
+  assert.equal(hydrateMsg.store, "deferred-store-v3");
+  assert.equal(hydrateMsg.manifestUrl, "https://example.com/app/custom/manifest.json");
+  assert.equal(env.getEl("resync-btn").disabled, false);
 });

@@ -197,6 +197,15 @@ func validateURLTemplate(tmpl string) error {
 	if strings.HasPrefix(sample, "/") && !strings.HasPrefix(sample, "//") {
 		return nil
 	}
+	if idx := strings.Index(tmpl, "://"); idx >= 0 {
+		authority := tmpl[idx+3:]
+		if cut := strings.IndexAny(authority, "/?#"); cut >= 0 {
+			authority = authority[:cut]
+		}
+		if strings.ContainsAny(authority, "{}") {
+			return fmt.Errorf("search config: url_template %q must not contain placeholders in authority component", tmpl)
+		}
+	}
 	if err := validateOptionalHTTPURL(sample, "url_template"); err != nil {
 		return fmt.Errorf("search config: url_template %q must be an absolute http(s) URL or root-relative path", tmpl)
 	}

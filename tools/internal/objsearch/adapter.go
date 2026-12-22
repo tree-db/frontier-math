@@ -107,7 +107,13 @@ func (a *JSONLAdapter) LoadReader(ctx context.Context, r io.Reader) ([]Document,
 	if err := scanner.Err(); err != nil {
 		return nil, fmt.Errorf("scan jsonl: %w", err)
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 
 	SortDocuments(docs)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	return docs, nil
 }
