@@ -3,6 +3,7 @@ package searchdb
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/snissn/frontier-math/tools/internal/leanparse"
@@ -62,6 +63,23 @@ func TestLoadSearchConfig_CanonicalAndWebEnvelope(t *testing.T) {
 	}
 	if _, err := LoadSearchConfig(badPath); err == nil {
 		t.Fatal("expected error for invalid search config")
+	}
+
+	// 4. Malformed web urls.manifest fails loudly during CLI validation
+	badManifestPath := filepath.Join(t.TempDir(), "bad-manifest.json")
+	badManifestJSON := `{
+		"schemaVersion": 1,
+		"id": "custom-corpus",
+		"branding": {"shortName": "Custom"},
+		"urls": {"manifest": "https://[::1/manifest.json"}
+	}`
+	if err := os.WriteFile(badManifestPath, []byte(badManifestJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadSearchConfig(badManifestPath); err == nil {
+		t.Fatal("expected error for malformed urls.manifest")
+	} else if !strings.Contains(err.Error(), "urls.manifest") {
+		t.Fatalf("expected error mentioning urls.manifest, got: %v", err)
 	}
 }
 

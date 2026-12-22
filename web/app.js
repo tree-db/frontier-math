@@ -67,12 +67,32 @@
     } else {
       plugins = DEFAULT_SEARCH_CONFIG.plugins.slice();
     }
+    const rawUrls = raw.urls && typeof raw.urls === "object" && !Array.isArray(raw.urls) ? raw.urls : null;
+    const urls = Object.assign({}, DEFAULT_SEARCH_CONFIG.urls, rawUrls);
+    if (rawUrls && Object.prototype.hasOwnProperty.call(rawUrls, "manifest")) {
+      const candidate = rawUrls.manifest;
+      let valid = false;
+      if (typeof candidate === "string" && candidate.trim().length > 0) {
+        try {
+          const base = typeof window !== "undefined" && window.location && window.location.href
+            ? window.location.href
+            : "http://localhost/";
+          new URL(candidate, base);
+          valid = true;
+        } catch (_) {
+          valid = false;
+        }
+      }
+      if (!valid) {
+        urls.manifest = DEFAULT_SEARCH_CONFIG.urls.manifest;
+      }
+    }
     return {
       schemaVersion: typeof raw.schemaVersion === "number" ? raw.schemaVersion : DEFAULT_SEARCH_CONFIG.schemaVersion,
       id: typeof raw.id === "string" && raw.id ? raw.id : DEFAULT_SEARCH_CONFIG.id,
       storeName: typeof raw.storeName === "string" && raw.storeName ? raw.storeName : DEFAULT_SEARCH_CONFIG.storeName,
       branding: Object.assign({}, DEFAULT_SEARCH_CONFIG.branding, raw.branding && typeof raw.branding === "object" && !Array.isArray(raw.branding) ? raw.branding : null),
-      urls: Object.assign({}, DEFAULT_SEARCH_CONFIG.urls, raw.urls && typeof raw.urls === "object" && !Array.isArray(raw.urls) ? raw.urls : null),
+      urls,
       facets: Object.assign({}, DEFAULT_SEARCH_CONFIG.facets, raw.facets && typeof raw.facets === "object" && !Array.isArray(raw.facets) ? raw.facets : null),
       tabs: Object.assign({}, DEFAULT_SEARCH_CONFIG.tabs, raw.tabs && typeof raw.tabs === "object" && !Array.isArray(raw.tabs) ? raw.tabs : null),
       emptyState: Object.assign({}, DEFAULT_SEARCH_CONFIG.emptyState, raw.emptyState && typeof raw.emptyState === "object" && !Array.isArray(raw.emptyState) ? raw.emptyState : null),
@@ -81,6 +101,7 @@
   }
 
   let searchConfig = DEFAULT_SEARCH_CONFIG;
+  let searchConfigReady = false;
 
   function resolveManifestUrl(manifestUrl = searchConfig.urls.manifest, baseHref = window.location.href) {
     return new URL(manifestUrl, baseHref).href;
@@ -4289,6 +4310,7 @@
   });
 
   dom.resyncBtn.addEventListener("click", async () => {
+    if (!searchConfigReady) return;
     closeDeclRoom();
     closeOpfsInspector();
     state.rangeEvents = [];
@@ -5229,8 +5251,10 @@
   });
 
   async function startApp() {
+    if (dom.resyncBtn) dom.resyncBtn.disabled = true;
     const cfg = await loadSearchConfig();
     applySearchConfig(cfg);
+    searchConfigReady = true;
     await hydrateAndBoot({ force: false });
   }
 

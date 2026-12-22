@@ -99,6 +99,11 @@ func LoadSearchConfig(path string) (objsearch.SearchConfig, error) {
 		if w.SchemaVersion == 0 && w.Branding == nil && w.URLs == nil && w.StoreName == "" && len(w.Plugins) == 0 && w.Plugin == "" {
 			return objsearch.SearchConfig{}, fmt.Errorf("parse search config %q: %w", path, err)
 		}
+		if w.URLs != nil && w.URLs.Manifest != "" {
+			if _, uErr := url.Parse(w.URLs.Manifest); uErr != nil {
+				return objsearch.SearchConfig{}, fmt.Errorf("validate search config %q: invalid urls.manifest %q: %w", path, w.URLs.Manifest, uErr)
+			}
+		}
 		cfg := w.toObjSearchConfig()
 		if vErr := cfg.Validate(); vErr != nil {
 			return objsearch.SearchConfig{}, fmt.Errorf("validate search config %q: %w", path, vErr)

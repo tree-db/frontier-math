@@ -3,6 +3,8 @@ package objsearch
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -135,6 +137,26 @@ func TestParseConfigStrictErrors(t *testing.T) {
 			name: "url template network path reference",
 			raw:  `{"id":"demo","name":"Demo","url_template":"//evil.example/{id}"}`,
 			want: "absolute http(s) URL or root-relative path",
+		},
+		{
+			name: "url template placeholder in hostname",
+			raw:  `{"id":"demo","name":"Demo","url_template":"https://{id}.example.com/doc"}`,
+			want: "authority component",
+		},
+		{
+			name: "url template placeholder in userinfo",
+			raw:  `{"id":"demo","name":"Demo","url_template":"https://{id}@example.com/doc"}`,
+			want: "authority component",
+		},
+		{
+			name: "url template placeholder in port",
+			raw:  `{"id":"demo","name":"Demo","url_template":"https://example.com:{id}/doc"}`,
+			want: "authority component",
+		},
+		{
+			name: "url template slug placeholder in hostname",
+			raw:  `{"id":"demo","name":"Demo","url_template":"https://{slug}.example.com/doc"}`,
+			want: "authority component",
 		},
 		{
 			name: "duplicate facet id",
@@ -381,5 +403,49 @@ func TestJSONLAdapterFailClosedErrors(t *testing.T) {
 	// Missing file must fail closed.
 	if _, err := adapter.Load(context.Background(), filepath.Join(t.TempDir(), "missing.jsonl")); err == nil {
 		t.Fatal("expected error for missing file")
+	}
+}
+
+type cancelOnEOFReader struct {
+	data   []byte
+	cancel context.CancelFunc
+	sent   bool
+}
+
+func (r *cancelOnEOFReader) Read(p []byte) (int, error) {
+	if !r.sent && len(r.data) > 0 {
+		n := copy(p, r.data)
+		r.data = r.data[n:]
+		if len(r.data) == 0 {
+			r.sent = true
+			r.cancel()
+			return n, io.EOF
+		}
+		return n, nil
+	}
+	r.sent = true
+	r.cancel()
+	return 0, io.EOF
+}
+
+func TestJSONLAdapterCancelOnEOF(t *testing.T) {
+	adapter := NewJSONLAdapter("")
+
+	for _, tc := range []struct {
+		name string
+		data string
+	}{
+		{name: "empty reader cancels on EOF", data: ""},
+		{name: "non-empty reader cancels on EOF", data: `{"id":"1","title":"One"}` + "\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			r := &cancelOnEOFReader{data: []byte(tc.data), cancel: cancel}
+			_, err := adapter.LoadReader(ctx, r)
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("expected context.Canceled, got %v", err)
+			}
+		})
 	}
 }
