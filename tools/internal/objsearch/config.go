@@ -1,4 +1,4 @@
-package atlascore
+package objsearch
 
 import (
 	"bytes"
@@ -11,9 +11,9 @@ import (
 	"strings"
 )
 
-// AtlasConfig defines the metadata, navigation tabs, and facet schema for an
-// Atlas instance.
-type AtlasConfig struct {
+// SearchConfig defines the metadata, navigation tabs, and facet schema for an
+// Object-Storage Search instance.
+type SearchConfig struct {
 	ID          string     `json:"id"`
 	Name        string     `json:"name"`
 	Description string     `json:"description,omitempty"`
@@ -25,7 +25,7 @@ type AtlasConfig struct {
 	Tabs        []TabDef   `json:"tabs,omitempty"`
 }
 
-// FacetDef describes a filterable facet exposed by an Atlas.
+// FacetDef describes a filterable facet exposed by an Object-Storage Search instance.
 type FacetDef struct {
 	ID          string `json:"id"`
 	Label       string `json:"label"`
@@ -33,7 +33,7 @@ type FacetDef struct {
 	Multi       bool   `json:"multi,omitempty"`
 }
 
-// TabDef describes a top-level view or navigation tab in an Atlas UI.
+// TabDef describes a top-level view or navigation tab in an Object-Storage Search UI.
 type TabDef struct {
 	ID    string `json:"id"`
 	Label string `json:"label"`
@@ -41,45 +41,45 @@ type TabDef struct {
 	Path  string `json:"path,omitempty"`
 }
 
-// LoadConfig reads, strictly decodes, and validates an AtlasConfig JSON file.
-func LoadConfig(path string) (AtlasConfig, error) {
+// LoadConfig reads, strictly decodes, and validates a SearchConfig JSON file.
+func LoadConfig(path string) (SearchConfig, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return AtlasConfig{}, fmt.Errorf("read atlas config %q: %w", path, err)
+		return SearchConfig{}, fmt.Errorf("read search config %q: %w", path, err)
 	}
 	cfg, err := ParseConfig(data)
 	if err != nil {
-		return AtlasConfig{}, fmt.Errorf("parse atlas config %q: %w", path, err)
+		return SearchConfig{}, fmt.Errorf("parse search config %q: %w", path, err)
 	}
 	return cfg, nil
 }
 
-// ParseConfig strictly decodes JSON bytes into an AtlasConfig and validates it.
+// ParseConfig strictly decodes JSON bytes into a SearchConfig and validates it.
 // Unknown fields and trailing non-whitespace tokens are rejected.
-func ParseConfig(data []byte) (AtlasConfig, error) {
-	var cfg AtlasConfig
+func ParseConfig(data []byte) (SearchConfig, error) {
+	var cfg SearchConfig
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&cfg); err != nil {
-		return AtlasConfig{}, fmt.Errorf("decode atlas config: %w", err)
+		return SearchConfig{}, fmt.Errorf("decode search config: %w", err)
 	}
 	if err := ensureEOF(dec); err != nil {
-		return AtlasConfig{}, fmt.Errorf("trailing data in atlas config: %w", err)
+		return SearchConfig{}, fmt.Errorf("trailing data in search config: %w", err)
 	}
 	if err := cfg.Validate(); err != nil {
-		return AtlasConfig{}, err
+		return SearchConfig{}, err
 	}
 	return cfg, nil
 }
 
 // Validate checks that required config fields, URLs, URL templates, facets, and
 // tabs are well-formed.
-func (c AtlasConfig) Validate() error {
+func (c SearchConfig) Validate() error {
 	if err := validateIdentifier(c.ID, "id"); err != nil {
 		return err
 	}
 	if strings.TrimSpace(c.Name) == "" {
-		return errors.New("atlas config: name is required")
+		return errors.New("search config: name is required")
 	}
 	if err := validateOptionalHTTPURL(c.SiteURL, "site_url"); err != nil {
 		return err
@@ -100,10 +100,10 @@ func (c AtlasConfig) Validate() error {
 			return err
 		}
 		if strings.TrimSpace(f.Label) == "" {
-			return fmt.Errorf("atlas config: facets[%d].label is required", i)
+			return fmt.Errorf("search config: facets[%d].label is required", i)
 		}
 		if _, dup := facetIDs[f.ID]; dup {
-			return fmt.Errorf("atlas config: duplicate facet id %q", f.ID)
+			return fmt.Errorf("search config: duplicate facet id %q", f.ID)
 		}
 		facetIDs[f.ID] = struct{}{}
 	}
@@ -114,10 +114,10 @@ func (c AtlasConfig) Validate() error {
 			return err
 		}
 		if strings.TrimSpace(t.Label) == "" {
-			return fmt.Errorf("atlas config: tabs[%d].label is required", i)
+			return fmt.Errorf("search config: tabs[%d].label is required", i)
 		}
 		if _, dup := tabIDs[t.ID]; dup {
-			return fmt.Errorf("atlas config: duplicate tab id %q", t.ID)
+			return fmt.Errorf("search config: duplicate tab id %q", t.ID)
 		}
 		tabIDs[t.ID] = struct{}{}
 	}
@@ -127,7 +127,7 @@ func (c AtlasConfig) Validate() error {
 
 func validateIdentifier(val, field string) error {
 	if val == "" {
-		return fmt.Errorf("atlas config: %s is required", field)
+		return fmt.Errorf("search config: %s is required", field)
 	}
 	for i := 0; i < len(val); i++ {
 		ch := val[i]
@@ -135,10 +135,10 @@ func validateIdentifier(val, field string) error {
 		isDigit := ch >= '0' && ch <= '9'
 		isSep := ch == '-' || ch == '_' || ch == '.'
 		if i == 0 && !(isLower || isDigit) {
-			return fmt.Errorf("atlas config: %s %q must start with lowercase letter or digit", field, val)
+			return fmt.Errorf("search config: %s %q must start with lowercase letter or digit", field, val)
 		}
 		if !(isLower || isDigit || isSep) {
-			return fmt.Errorf("atlas config: %s %q contains invalid character %q", field, val, ch)
+			return fmt.Errorf("search config: %s %q contains invalid character %q", field, val, ch)
 		}
 	}
 	return nil
@@ -150,10 +150,10 @@ func validateOptionalHTTPURL(raw, field string) error {
 	}
 	u, err := url.Parse(raw)
 	if err != nil {
-		return fmt.Errorf("atlas config: invalid %s %q: %w", field, raw, err)
+		return fmt.Errorf("search config: invalid %s %q: %w", field, raw, err)
 	}
 	if (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return fmt.Errorf("atlas config: %s %q must be an absolute http(s) URL", field, raw)
+		return fmt.Errorf("search config: %s %q must be an absolute http(s) URL", field, raw)
 	}
 	return nil
 }
@@ -163,7 +163,7 @@ func validateURLTemplate(tmpl string) error {
 		return nil
 	}
 	if strings.TrimSpace(tmpl) != tmpl || strings.ContainsAny(tmpl, " \t\r\n") {
-		return fmt.Errorf("atlas config: url_template %q must not contain whitespace", tmpl)
+		return fmt.Errorf("search config: url_template %q must not contain whitespace", tmpl)
 	}
 	// Validate placeholders strictly so typos fail closed.
 	rest := tmpl
@@ -172,33 +172,33 @@ func validateURLTemplate(tmpl string) error {
 		start := strings.IndexByte(rest, '{')
 		if start < 0 {
 			if strings.ContainsRune(rest, '}') {
-				return fmt.Errorf("atlas config: url_template %q has unmatched '}'", tmpl)
+				return fmt.Errorf("search config: url_template %q has unmatched '}'", tmpl)
 			}
 			break
 		}
 		if strings.ContainsRune(rest[:start], '}') {
-			return fmt.Errorf("atlas config: url_template %q has unmatched '}'", tmpl)
+			return fmt.Errorf("search config: url_template %q has unmatched '}'", tmpl)
 		}
 		end := strings.IndexByte(rest[start:], '}')
 		if end < 0 {
-			return fmt.Errorf("atlas config: url_template %q has unclosed placeholder", tmpl)
+			return fmt.Errorf("search config: url_template %q has unclosed placeholder", tmpl)
 		}
 		token := rest[start : start+end+1]
 		if token != "{id}" && token != "{slug}" {
-			return fmt.Errorf("atlas config: url_template %q has unsupported placeholder %q", tmpl, token)
+			return fmt.Errorf("search config: url_template %q has unsupported placeholder %q", tmpl, token)
 		}
 		hasPlaceholder = true
 		rest = rest[start+end+1:]
 	}
 	if !hasPlaceholder {
-		return fmt.Errorf("atlas config: url_template %q must contain {id} or {slug}", tmpl)
+		return fmt.Errorf("search config: url_template %q must contain {id} or {slug}", tmpl)
 	}
 	sample := strings.NewReplacer("{id}", "sample", "{slug}", "sample").Replace(tmpl)
 	if strings.HasPrefix(sample, "/") && !strings.HasPrefix(sample, "//") {
 		return nil
 	}
 	if err := validateOptionalHTTPURL(sample, "url_template"); err != nil {
-		return fmt.Errorf("atlas config: url_template %q must be an absolute http(s) URL or root-relative path", tmpl)
+		return fmt.Errorf("search config: url_template %q must be an absolute http(s) URL or root-relative path", tmpl)
 	}
 	return nil
 }

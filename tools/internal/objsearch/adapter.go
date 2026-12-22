@@ -1,4 +1,4 @@
-package atlascore
+package objsearch
 
 import (
 	"bufio"
@@ -16,7 +16,7 @@ const (
 	jsonlMaxLineBytes   = 16 * 1024 * 1024
 )
 
-// Adapter loads generic Atlas documents from a corpus source.
+// Adapter loads generic Object-Storage Search documents from a corpus source.
 type Adapter interface {
 	Name() string
 	Load(ctx context.Context, src string) ([]Document, error)

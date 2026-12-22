@@ -1,7 +1,7 @@
 {
   "id": "treedb-blog-mini",
   "name": "TreeDB Engineering Notes (Mini)",
-  "description": "Minimal non-math article corpus fixture verifying atlascore end-to-end.",
+  "description": "Minimal non-math article corpus fixture verifying objsearch end-to-end.",
   "site_url": "https://treedb.dev/blog",
   "repo_url": "https://github.com/snissn/treedb-site",
   "url_template": "https://treedb.dev/blog/{slug}",

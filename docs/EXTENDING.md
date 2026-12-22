@@ -1,19 +1,19 @@
-# Extending Atlas to Non-Math Corpora
+# Extending Object-Storage Search to Non-Math Corpora
 
-This guide documents how to configure, feed, and migrate any static corpus (blog posts, legal codes, complexity proofs, etc.) onto the shared Atlas contract defined in [`tools/internal/atlascore`](../tools/internal/atlascore) and [`web/atlas.config.json`](../web/atlas.config.json).
+This guide documents how to configure, feed, and migrate any static corpus (docs, sites, public corpora, codebases, blog posts, legal codes, complexity proofs, etc.) onto TreeDB's **Object-Storage Search** (*Object-Storage-Backed Search*) contract defined in [`tools/internal/objsearch`](../tools/internal/objsearch) and [`web/search.config.json`](../web/search.config.json).
 
-`atlascore` is intentionally domain-agnostic and uses only the Go standard library (zero `leanparse` dependency). A working non-math reference fixture lives at [`tools/internal/atlascore/testdata/mini_corpus/`](../tools/internal/atlascore/testdata/mini_corpus) and is exercised end-to-end by [`tools/internal/atlascore/fixture_test.go`](../tools/internal/atlascore/fixture_test.go).
+`objsearch` is intentionally domain-agnostic and uses only the Go standard library (zero `leanparse` dependency). A working non-math reference fixture lives at [`tools/internal/objsearch/testdata/mini_corpus/`](../tools/internal/objsearch/testdata/mini_corpus) and is exercised end-to-end by [`tools/internal/objsearch/fixture_test.go`](../tools/internal/objsearch/fixture_test.go).
 
-## 1. Configuration files (`atlas.config.json`)
+## 1. Configuration files (`search.config.json`)
 
-Atlas currently uses two distinct JSON configs with separate responsibilities:
+Object-Storage Search uses two distinct JSON configs with separate responsibilities:
 
-1. **Corpus / ingest config** (`tools/internal/atlascore.AtlasConfig`) — consumed by Go tools and adapters.
-2. **Frontend runtime config** (`web/atlas.config.json`) — fetched at runtime by `web/app.js` via `loadAtlasConfig("./atlas.config.json")`.
+1. **Corpus / ingest config** (`tools/internal/objsearch.SearchConfig`) — consumed by Go tools and adapters.
+2. **Frontend runtime config** (`web/search.config.json`) — fetched at runtime by `web/app.js` via `loadSearchConfig("./search.config.json")`.
 
-### 1.1 Go ingest config (`atlascore.AtlasConfig`)
+### 1.1 Go ingest config (`objsearch.SearchConfig`)
 
-Parsed strictly via `atlascore.LoadConfig` / `atlascore.ParseConfig` (`DisallowUnknownFields()` and trailing-token rejection apply).
+Parsed strictly via `objsearch.LoadConfig` / `objsearch.ParseConfig` (`DisallowUnknownFields()` and trailing-token rejection apply).
 
 | Field | Type | Required | Notes |
 | --- | --- | --- | --- |
@@ -27,14 +27,14 @@ Parsed strictly via `atlascore.LoadConfig` / `atlascore.ParseConfig` (`DisallowU
 | `facets` | `[]FacetDef` | No | Array of `{id, label, description?, multi?}` with unique valid `id`s and non-empty `label`s. |
 | `tabs` | `[]TabDef` | No | Array of `{id, label, kind?, path?}` with unique valid `id`s and non-empty `label`s. |
 
-### 1.2 Web runtime config (`web/atlas.config.json`)
+### 1.2 Web runtime config (`web/search.config.json`)
 
-Loaded by `web/app.js` and merged over `DEFAULT_ATLAS_CONFIG`. Missing or unreachable configs fall back gracefully to defaults.
+Loaded by `web/app.js` and merged over `DEFAULT_SEARCH_CONFIG`. Missing or unreachable configs fall back gracefully to defaults.
 
 | Field | Type | Purpose |
 | --- | --- | --- |
 | `schemaVersion` | `number` | Schema version (currently `1`). |
-| `id` | `string` | Atlas identifier (e.g. `"frontier-math"`). |
+| `id` | `string` | Corpus / search instance identifier (e.g. `"frontier-math"`). |
 | `storeName` | `string` | OPFS / browser snapshot store name (e.g. `"formal-papers-snapshots-v2"`). |
 | `branding` | `object` | `{title, shortName, ariaLabel, poweredBy, description}` applied to `<title>`, meta description, and header controls. |
 | `urls` | `object` | `{site, parent, repo, releaseTag, releaseApi, manifest, skill}`. **`urls.manifest` defaults to the relative path `"./release/v1/manifest.json"`** and is resolved against `window.location.href` via `resolveManifestUrl`. |
@@ -45,7 +45,7 @@ Loaded by `web/app.js` and merged over `DEFAULT_ATLAS_CONFIG`. Missing or unreac
 
 ### 2.1 Exporting `documents.jsonl`
 
-The built-in `atlascore.JSONLAdapter` reads newline-delimited JSON objects decoded strictly into `atlascore.Document`:
+The built-in `objsearch.JSONLAdapter` reads newline-delimited JSON objects decoded strictly into `objsearch.Document`:
 
 | Field | Type | Required | Notes |
 | --- | --- | --- | --- |
@@ -58,7 +58,7 @@ The built-in `atlascore.JSONLAdapter` reads newline-delimited JSON objects decod
 | `tags` | `string[]` | No | Freeform tags. |
 | `author` | `string` | No | Author attribution. |
 | `source` | `string` | No | Upstream source or exporter identifier. |
-| `facets` | `map[string][]string` | No | Facet ID → values map matching `facets[].id` in `atlas.config.json`. |
+| `facets` | `map[string][]string` | No | Facet ID → values map matching `facets[].id` in `search.config.json`. |
 | `links` | `string[]` | No | Cross-references to related document IDs. |
 | `extra` | `map[string]any` | No | Arbitrary metadata. Decoded with `UseNumber()` to preserve integer precision. |
 
@@ -69,7 +69,7 @@ Behavior guarantees in `JSONLAdapter`:
 
 ### 2.2 Implementing a custom `Adapter`
 
-When your corpus does not start as JSONL, implement the `atlascore.Adapter` interface:
+When your corpus does not start as JSONL, implement the `objsearch.Adapter` interface:
 
 ```go
 package mycorpus
@@ -77,7 +77,7 @@ package mycorpus
 import (
     "context"
 
-    "github.com/snissn/frontier-math/tools/internal/atlascore"
+    "github.com/snissn/frontier-math/tools/internal/objsearch"
 )
 
 type MyAdapter struct {
@@ -86,12 +86,12 @@ type MyAdapter struct {
 
 func (a *MyAdapter) Name() string { return "mycorpus" }
 
-func (a *MyAdapter) Load(ctx context.Context, src string) ([]atlascore.Document, error) {
-    var docs []atlascore.Document
-    // 1. Parse source records and map them into atlascore.Document values.
+func (a *MyAdapter) Load(ctx context.Context, src string) ([]objsearch.Document, error) {
+    var docs []objsearch.Document
+    // 1. Parse source records and map them into objsearch.Document values.
     // 2. Call doc.Validate() and check for duplicate doc.ID values.
-    // 3. Fill missing doc.URL with atlascore.RenderURL(a.URLTemplate, doc).
-    // 4. Call atlascore.SortDocuments(docs) before returning.
+    // 3. Fill missing doc.URL with objsearch.RenderURL(a.URLTemplate, doc).
+    // 4. Call objsearch.SortDocuments(docs) before returning.
     return docs, nil
 }
 ```
@@ -100,9 +100,9 @@ func (a *MyAdapter) Load(ctx context.Context, src string) ([]atlascore.Document,
 
 ```bash
 cd tools
-go vet ./internal/atlascore/...
-go test -race -v ./internal/atlascore/...
-go list -f '{{.Imports}}' ./internal/atlascore
+go vet ./internal/objsearch/...
+go test -race -v ./internal/objsearch/...
+go list -f '{{.Imports}}' ./internal/objsearch
 ```
 
 ## 3. Migration checklists
@@ -111,26 +111,26 @@ Keep changes to sibling repositories in their own PRs; do not push cross-repo ed
 
 ### 3.1 `tree-db/lean-us-law-index`
 
-1. Add a repo-local `atlas.config.json` (matching `atlascore.AtlasConfig`) with:
+1. Add a repo-local `search.config.json` (matching `objsearch.SearchConfig`) with:
    - `id` (e.g. `"lean-us-law-index"`), `name`, `site_url`, `repo_url`, and a `url_template` targeting statute pages (e.g. `"/statute/{slug}"`).
    - `facets` covering statutory dimensions (e.g. `title`, `chapter`, `topic`).
    - `tabs` for search and browse views.
-2. Export statutes as `documents.jsonl` (or wrap the existing parser in an `atlascore.Adapter`):
+2. Export statutes as `documents.jsonl` (or wrap the existing parser in an `objsearch.Adapter`):
    - Map canonical citation to `id`, heading to `title`, section text to `body`, summary/snippet to `summary`, statutory hierarchy to `facets`, and cross-citations to `links`.
    - Keep Lean-specific metadata in `extra`.
-3. Update the static `web/atlas.config.json` with US Law branding, `storeName`, `urls` (keeping `urls.manifest` at `"./release/v1/manifest.json"` unless hosting the manifest externally), and facet labels.
+3. Update the static `web/search.config.json` with US Law branding, `storeName`, `urls` (keeping `urls.manifest` at `"./release/v1/manifest.json"` unless hosting the manifest externally), and facet labels.
 4. Set `plugins` explicitly (include `"lean-proof-graph"` only if shipping Lean proof-graph artifacts).
 5. Run strict config/JSONL validation in CI so malformed records, unknown fields, and duplicate IDs fail closed.
 
 ### 3.2 `tree-db/pequalnp-index`
 
-1. Add a repo-local `atlas.config.json` (matching `atlascore.AtlasConfig`) with:
+1. Add a repo-local `search.config.json` (matching `objsearch.SearchConfig`) with:
    - `id` (e.g. `"pequalnp-index"`), `name`, `site_url`, `repo_url`, and a `url_template` targeting proof/paper entries (e.g. `"/entry/{slug}"`).
    - `facets` for domain-specific filters (e.g. `category`, `status`, `author`, `year`).
    - `tabs` matching the site navigation.
-2. Export entries to `documents.jsonl` (or implement an `atlascore.Adapter`):
+2. Export entries to `documents.jsonl` (or implement an `objsearch.Adapter`):
    - Populate `id`, `title`, `kind`, `summary`, `body`, `tags`, `author`, `source`, `facets`, and `links` for citation/dependency edges.
    - Store complexity-specific or proof-status fields in `extra`.
-3. Update `web/atlas.config.json` with project branding, a unique `storeName` (to avoid OPFS cache collisions with other Atlas deployments), `urls` (retaining `"./release/v1/manifest.json"` default when co-hosted), and domain facet labels.
+3. Update `web/search.config.json` with project branding, a unique `storeName` (to avoid OPFS cache collisions with other Object-Storage Search deployments), `urls` (retaining `"./release/v1/manifest.json"` default when co-hosted), and domain facet labels.
 4. Configure `plugins` (`[]` if no Lean proof graph is used, or `["lean-proof-graph"]` if Lean artifacts are published).
 5. Add a fixture-style smoke test verifying config load, deterministic document ordering, URL rendering, and facet counts before deploying.
