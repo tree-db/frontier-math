@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import vm from "node:vm";
 
-const configSource = readFileSync(new URL("../atlas.config.json", import.meta.url), "utf8");
+const configSource = readFileSync(new URL("../search.config.json", import.meta.url), "utf8");
 const config = JSON.parse(configSource);
 const appSource = readFileSync(new URL("../app.js", import.meta.url), "utf8");
 const builtInDefaultConfig = {
@@ -210,8 +210,8 @@ function loadAppForConfig(fetchImpl, { href = "https://math.treedb.dev/" } = {})
 
   vm.runInContext(appSource, context);
   return {
-    loadAtlasConfig: windowObj.loadAtlasConfig,
-    applyAtlasConfig: windowObj.applyAtlasConfig,
+    loadSearchConfig: windowObj.loadSearchConfig,
+    applySearchConfig: windowObj.applySearchConfig,
     resolveManifestUrl: windowObj.resolveManifestUrl,
     documentObj,
     metaDesc,
@@ -222,7 +222,7 @@ function loadAppForConfig(fetchImpl, { href = "https://math.treedb.dev/" } = {})
   };
 }
 
-test("atlas.config.json has valid schema and required frontier-math keys", () => {
+test("search.config.json has valid schema and required frontier-math keys", () => {
   assert.equal(config.schemaVersion, 1);
   assert.equal(config.id, "frontier-math");
   assert.equal(config.storeName, "formal-papers-snapshots-v2");
@@ -252,17 +252,17 @@ test("atlas.config.json has valid schema and required frontier-math keys", () =>
   assert.ok(config.plugins.includes("lean-proof-graph"));
 });
 
-test("loadAtlasConfig fetches and merges atlas.config.json over defaults", async () => {
+test("loadSearchConfig fetches and merges search.config.json over defaults", async () => {
   const calls = [];
-  const { loadAtlasConfig } = loadAppForConfig(async (url, init) => {
+  const { loadSearchConfig } = loadAppForConfig(async (url, init) => {
     calls.push({ url: String(url), cache: init?.cache });
-    if (String(url).includes("atlas.config.json")) {
+    if (String(url).includes("search.config.json")) {
       return {
         ok: true,
         status: 200,
         json: async () => ({
-          id: "custom-atlas",
-          branding: { shortName: "Custom Atlas" },
+          id: "custom-search",
+          branding: { shortName: "Custom Search" },
           urls: { manifest: "/custom/manifest.json" },
           plugins: ["lean-proof-graph", "extra-plugin"],
         }),
@@ -271,32 +271,32 @@ test("loadAtlasConfig fetches and merges atlas.config.json over defaults", async
     return { ok: false, status: 404, headers: { get: () => null }, json: async () => ({}) };
   });
 
-  const loaded = await loadAtlasConfig("./atlas.config.json");
-  assert.equal(loaded.id, "custom-atlas");
-  assert.equal(loaded.branding.shortName, "Custom Atlas");
+  const loaded = await loadSearchConfig("./search.config.json");
+  assert.equal(loaded.id, "custom-search");
+  assert.equal(loaded.branding.shortName, "Custom Search");
   assert.equal(loaded.branding.title, config.branding.title);
   assert.equal(loaded.urls.manifest, "/custom/manifest.json");
   assert.equal(loaded.urls.site, config.urls.site);
   assert.deepEqual(JSON.parse(JSON.stringify(loaded.facets)), config.facets);
   assert.deepEqual(JSON.parse(JSON.stringify(loaded.plugins)), ["lean-proof-graph", "extra-plugin"]);
-  assert.ok(calls.some(c => c.url === "./atlas.config.json"));
+  assert.ok(calls.some(c => c.url === "./search.config.json"));
 });
 
-test("startup awaits atlas.config.json and applies branding, facets, store, and manifest before hydrate", async () => {
+test("startup awaits search.config.json and applies branding, facets, store, and manifest before hydrate", async () => {
   const customCfg = {
     schemaVersion: 1,
-    id: "bio-atlas",
+    id: "bio-search",
     storeName: "bio-papers-v9",
     branding: {
-      title: "Bio Atlas — Powered by TreeDB",
-      shortName: "Bio Atlas",
-      ariaLabel: "Bio Atlas home",
+      title: "Bio Search — Powered by TreeDB",
+      shortName: "Bio Search",
+      ariaLabel: "Bio Search home",
       description: "Searchable bio formalizations.",
     },
     urls: {
-      repo: "https://github.com/example/bio-atlas",
-      releaseTag: "https://github.com/example/bio-atlas/releases/tag/latest",
-      releaseApi: "https://api.github.com/repos/example/bio-atlas/releases/tags/latest",
+      repo: "https://github.com/example/bio-search",
+      releaseTag: "https://github.com/example/bio-search/releases/tag/latest",
+      releaseApi: "https://api.github.com/repos/example/bio-search/releases/tags/latest",
       manifest: "./data/manifest.json",
       skill: "https://example.com/bio/SKILL.md",
     },
@@ -313,7 +313,7 @@ test("startup awaits atlas.config.json and applies branding, facets, store, and 
   };
 
   const env = loadAppForConfig(async (url) => {
-    if (String(url).includes("atlas.config.json")) {
+    if (String(url).includes("search.config.json")) {
       return { ok: true, status: 200, headers: { get: () => null }, json: async () => customCfg };
     }
     return { ok: false, status: 404, headers: { get: () => null }, json: async () => ({}) };
@@ -326,11 +326,11 @@ test("startup awaits atlas.config.json and applies branding, facets, store, and 
   assert.equal(hydrateMsg.store, "bio-papers-v9");
   assert.equal(hydrateMsg.manifestUrl, "https://example.com/bio/data/manifest.json");
 
-  assert.equal(env.documentObj.title, "Bio Atlas — Powered by TreeDB");
+  assert.equal(env.documentObj.title, "Bio Search — Powered by TreeDB");
   assert.equal(env.metaDesc.getAttribute("content"), "Searchable bio formalizations.");
-  assert.equal(env.getEl("brand-reset").textContent, "Bio Atlas");
-  assert.equal(env.getEl("brand-reset").getAttribute("aria-label"), "Bio Atlas home");
-  assert.equal(env.getEl("header-release-link").href, "https://github.com/example/bio-atlas/releases/tag/latest");
+  assert.equal(env.getEl("brand-reset").textContent, "Bio Search");
+  assert.equal(env.getEl("brand-reset").getAttribute("aria-label"), "Bio Search home");
+  assert.equal(env.getEl("header-release-link").href, "https://github.com/example/bio-search/releases/tag/latest");
   assert.equal(env.skillLink.href, "https://example.com/bio/SKILL.md");
   assert.equal(env.getEl("copy-skill-btn").dataset.skillUrl, "https://example.com/bio/SKILL.md");
 
@@ -347,20 +347,20 @@ test("startup awaits atlas.config.json and applies branding, facets, store, and 
 test("resolveManifestUrl preserves relative default for subdirectory deployments and allows root-relative override", () => {
   const { resolveManifestUrl } = loadAppForConfig(
     async () => ({ ok: false, status: 404, headers: { get: () => null }, json: async () => ({}) }),
-    { href: "https://example.com/atlas/" }
+    { href: "https://example.com/search/" }
   );
 
   assert.equal(
-    resolveManifestUrl(builtInDefaultConfig.urls.manifest, "https://example.com/atlas/"),
-    "https://example.com/atlas/release/v1/manifest.json"
+    resolveManifestUrl(builtInDefaultConfig.urls.manifest, "https://example.com/search/"),
+    "https://example.com/search/release/v1/manifest.json"
   );
   assert.equal(
-    resolveManifestUrl("/release/v1/manifest.json", "https://example.com/atlas/"),
+    resolveManifestUrl("/release/v1/manifest.json", "https://example.com/search/"),
     "https://example.com/release/v1/manifest.json"
   );
 });
 
-test("loadAtlasConfig falls back to built-in relative defaults on offline/error/malformed JSON", async () => {
+test("loadSearchConfig falls back to built-in relative defaults on offline/error/malformed JSON", async () => {
   const cases = [
     ["network error", async () => { throw new Error("offline"); }],
     ["http 404", async () => ({ ok: false, status: 404, headers: { get: () => null }, json: async () => ({}) })],
@@ -369,8 +369,8 @@ test("loadAtlasConfig falls back to built-in relative defaults on offline/error/
   ];
 
   for (const [label, fn] of cases) {
-    const { loadAtlasConfig } = loadAppForConfig(fn);
-    const loaded = await loadAtlasConfig("./atlas.config.json");
+    const { loadSearchConfig } = loadAppForConfig(fn);
+    const loaded = await loadSearchConfig("./search.config.json");
     assert.deepEqual(JSON.parse(JSON.stringify(loaded)), builtInDefaultConfig, `fallback mismatch for case: ${label}`);
   }
 });

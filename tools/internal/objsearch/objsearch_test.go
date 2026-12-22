@@ -1,4 +1,4 @@
-package atlascore
+package objsearch
 
 import (
 	"context"
@@ -42,7 +42,7 @@ func TestParseAndLoadConfig(t *testing.T) {
 	}
 
 	dir := t.TempDir()
-	path := filepath.Join(dir, "atlas.config.json")
+	path := filepath.Join(dir, "search.config.json")
 	if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
 		t.Fatalf("write config: %v", err)
 	}

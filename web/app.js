@@ -2,7 +2,7 @@
 "use strict";
 
 (() => {
-  const DEFAULT_ATLAS_CONFIG = {
+  const DEFAULT_SEARCH_CONFIG = {
     schemaVersion: 1,
     id: "frontier-math",
     storeName: "formal-papers-snapshots-v2",
@@ -35,71 +35,71 @@
     plugins: ["lean-proof-graph"]
   };
 
-  function mergeAtlasConfig(raw) {
-    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return DEFAULT_ATLAS_CONFIG;
+  function mergeSearchConfig(raw) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return DEFAULT_SEARCH_CONFIG;
     return {
-      schemaVersion: typeof raw.schemaVersion === "number" ? raw.schemaVersion : DEFAULT_ATLAS_CONFIG.schemaVersion,
-      id: typeof raw.id === "string" && raw.id ? raw.id : DEFAULT_ATLAS_CONFIG.id,
-      storeName: typeof raw.storeName === "string" && raw.storeName ? raw.storeName : DEFAULT_ATLAS_CONFIG.storeName,
-      branding: Object.assign({}, DEFAULT_ATLAS_CONFIG.branding, raw.branding && typeof raw.branding === "object" && !Array.isArray(raw.branding) ? raw.branding : null),
-      urls: Object.assign({}, DEFAULT_ATLAS_CONFIG.urls, raw.urls && typeof raw.urls === "object" && !Array.isArray(raw.urls) ? raw.urls : null),
-      facets: Object.assign({}, DEFAULT_ATLAS_CONFIG.facets, raw.facets && typeof raw.facets === "object" && !Array.isArray(raw.facets) ? raw.facets : null),
-      plugins: Array.isArray(raw.plugins) ? raw.plugins.filter(p => typeof p === "string" && p) : DEFAULT_ATLAS_CONFIG.plugins.slice()
+      schemaVersion: typeof raw.schemaVersion === "number" ? raw.schemaVersion : DEFAULT_SEARCH_CONFIG.schemaVersion,
+      id: typeof raw.id === "string" && raw.id ? raw.id : DEFAULT_SEARCH_CONFIG.id,
+      storeName: typeof raw.storeName === "string" && raw.storeName ? raw.storeName : DEFAULT_SEARCH_CONFIG.storeName,
+      branding: Object.assign({}, DEFAULT_SEARCH_CONFIG.branding, raw.branding && typeof raw.branding === "object" && !Array.isArray(raw.branding) ? raw.branding : null),
+      urls: Object.assign({}, DEFAULT_SEARCH_CONFIG.urls, raw.urls && typeof raw.urls === "object" && !Array.isArray(raw.urls) ? raw.urls : null),
+      facets: Object.assign({}, DEFAULT_SEARCH_CONFIG.facets, raw.facets && typeof raw.facets === "object" && !Array.isArray(raw.facets) ? raw.facets : null),
+      plugins: Array.isArray(raw.plugins) ? raw.plugins.filter(p => typeof p === "string" && p) : DEFAULT_SEARCH_CONFIG.plugins.slice()
     };
   }
 
-  let atlasConfig = DEFAULT_ATLAS_CONFIG;
+  let searchConfig = DEFAULT_SEARCH_CONFIG;
 
-  function resolveManifestUrl(manifestUrl = atlasConfig.urls.manifest, baseHref = window.location.href) {
+  function resolveManifestUrl(manifestUrl = searchConfig.urls.manifest, baseHref = window.location.href) {
     return new URL(manifestUrl, baseHref).href;
   }
 
-  function applyAtlasConfig(cfg) {
-    atlasConfig = mergeAtlasConfig(cfg);
-    if (typeof document === "undefined") return atlasConfig;
+  function applySearchConfig(cfg) {
+    searchConfig = mergeSearchConfig(cfg);
+    if (typeof document === "undefined") return searchConfig;
 
-    if (atlasConfig.branding.title) {
-      document.title = atlasConfig.branding.title;
+    if (searchConfig.branding.title) {
+      document.title = searchConfig.branding.title;
     }
     const metaDesc = typeof document.querySelector === "function"
       ? document.querySelector('meta[name="description"]')
       : null;
-    if (metaDesc && atlasConfig.branding.description) {
-      metaDesc.setAttribute("content", atlasConfig.branding.description);
+    if (metaDesc && searchConfig.branding.description) {
+      metaDesc.setAttribute("content", searchConfig.branding.description);
     }
 
     const brandReset = document.getElementById("brand-reset");
     if (brandReset) {
-      if (atlasConfig.branding.shortName) brandReset.textContent = atlasConfig.branding.shortName;
-      if (atlasConfig.branding.ariaLabel) brandReset.setAttribute("aria-label", atlasConfig.branding.ariaLabel);
+      if (searchConfig.branding.shortName) brandReset.textContent = searchConfig.branding.shortName;
+      if (searchConfig.branding.ariaLabel) brandReset.setAttribute("aria-label", searchConfig.branding.ariaLabel);
     }
 
     const headerReleaseLink = document.getElementById("header-release-link");
-    if (headerReleaseLink && atlasConfig.urls.releaseTag) {
-      headerReleaseLink.href = atlasConfig.urls.releaseTag;
+    if (headerReleaseLink && searchConfig.urls.releaseTag) {
+      headerReleaseLink.href = searchConfig.urls.releaseTag;
     }
 
-    if (atlasConfig.urls.skill) {
+    if (searchConfig.urls.skill) {
       const skillLink = typeof document.querySelector === "function"
         ? document.querySelector('a[href="./SKILL.md"]')
         : null;
       if (skillLink) {
-        skillLink.href = atlasConfig.urls.skill;
+        skillLink.href = searchConfig.urls.skill;
       }
       const copySkillBtn = document.getElementById("copy-skill-btn");
       if (copySkillBtn && copySkillBtn.dataset) {
-        copySkillBtn.dataset.skillUrl = atlasConfig.urls.skill;
+        copySkillBtn.dataset.skillUrl = searchConfig.urls.skill;
       }
     }
 
     if (typeof document.querySelector === "function") {
       const facetSelectors = [
-        ["#semantic-facet-group .facet-group-label", atlasConfig.facets.searchMode],
-        ["#lab-facet-group .facet-group-label", atlasConfig.facets.lab],
-        ["#repo-facet-group .facet-group-label", atlasConfig.facets.repo],
-        ["#corrections-facet-group .facet-group-label", atlasConfig.facets.corrections],
-        ["#author-facet-group .facet-group-label", atlasConfig.facets.author],
-        ['label[for="sort-select"]', atlasConfig.facets.sort],
+        ["#semantic-facet-group .facet-group-label", searchConfig.facets.searchMode],
+        ["#lab-facet-group .facet-group-label", searchConfig.facets.lab],
+        ["#repo-facet-group .facet-group-label", searchConfig.facets.repo],
+        ["#corrections-facet-group .facet-group-label", searchConfig.facets.corrections],
+        ["#author-facet-group .facet-group-label", searchConfig.facets.author],
+        ['label[for="sort-select"]', searchConfig.facets.sort],
       ];
       for (const [selector, label] of facetSelectors) {
         if (!label) continue;
@@ -108,34 +108,34 @@
       }
 
       const areaEl = document.getElementById("area-facets")?.closest?.(".facet-group")?.querySelector?.(".facet-group-label");
-      if (areaEl && atlasConfig.facets.area) areaEl.textContent = atlasConfig.facets.area;
+      if (areaEl && searchConfig.facets.area) areaEl.textContent = searchConfig.facets.area;
       const kindEl = document.getElementById("kind-facets")?.closest?.(".facet-group")?.querySelector?.(".facet-group-label");
-      if (kindEl && atlasConfig.facets.kind) kindEl.textContent = atlasConfig.facets.kind;
+      if (kindEl && searchConfig.facets.kind) kindEl.textContent = searchConfig.facets.kind;
     }
 
-    return atlasConfig;
+    return searchConfig;
   }
 
-  async function loadAtlasConfig(url = "./atlas.config.json", { timeoutMs = 1500 } = {}) {
+  async function loadSearchConfig(url = "./search.config.json", { timeoutMs = 1500 } = {}) {
     const controller = typeof AbortController === "function" ? new AbortController() : null;
     const timer = controller && timeoutMs > 0 ? setTimeout(() => controller.abort(), timeoutMs) : null;
     try {
       const init = controller ? { cache: "no-cache", signal: controller.signal } : { cache: "no-cache" };
       const resp = await fetch(url, init);
-      if (!resp || !resp.ok) return DEFAULT_ATLAS_CONFIG;
+      if (!resp || !resp.ok) return DEFAULT_SEARCH_CONFIG;
       const data = await resp.json();
-      atlasConfig = mergeAtlasConfig(data);
-      return atlasConfig;
+      searchConfig = mergeSearchConfig(data);
+      return searchConfig;
     } catch (_) {
-      return DEFAULT_ATLAS_CONFIG;
+      return DEFAULT_SEARCH_CONFIG;
     } finally {
       if (timer !== null) clearTimeout(timer);
     }
   }
 
   if (typeof window !== "undefined") {
-    window.loadAtlasConfig = loadAtlasConfig;
-    window.applyAtlasConfig = applyAtlasConfig;
+    window.loadSearchConfig = loadSearchConfig;
+    window.applySearchConfig = applySearchConfig;
     window.resolveManifestUrl = resolveManifestUrl;
   }
   const PAGE_SIZE = 25;
@@ -1089,7 +1089,7 @@
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 4000);
     try {
-      const resp = await fetch(atlasConfig.urls.releaseApi, {
+      const resp = await fetch(searchConfig.urls.releaseApi, {
         headers: { Accept: "application/vnd.github+json" },
         signal: controller.signal
       });
@@ -1124,8 +1124,8 @@
 
     const commit = manifest.commit_sha || "";
     dom.statCommit.textContent = shortSha(commit);
-    dom.statCommit.href = commit ? `${atlasConfig.urls.repo}/commit/${commit}` : atlasConfig.urls.repo;
-    dom.statRelease.href = state.releaseInfo?.html_url || atlasConfig.urls.releaseTag;
+    dom.statCommit.href = commit ? `${searchConfig.urls.repo}/commit/${commit}` : searchConfig.urls.repo;
+    dom.statRelease.href = state.releaseInfo?.html_url || searchConfig.urls.releaseTag;
 
     dom.hydrationPanel.hidden = true;
     dom.statTray.hidden = false;
@@ -1161,8 +1161,8 @@
     try {
       const hydrateRes = await rpc({
         op: "hydrate",
-        store: atlasConfig.storeName,
-        manifestUrl: resolveManifestUrl(atlasConfig.urls.manifest, window.location.href),
+        store: searchConfig.storeName,
+        manifestUrl: resolveManifestUrl(searchConfig.urls.manifest, window.location.href),
         force, background
       });
       if (background && hydrateRes.snapshot === state.manifest?.snapshot_id) {
@@ -3144,7 +3144,7 @@
       ? hit.url
       : hit.file
         ? `https://github.com/${hit.repo || "google-deepmind/formal-papers"}/blob/${hit.repo ? "main" : commit}/${hit.file}${hit.line ? `#L${hit.line}` : ""}`
-        : atlasConfig.urls.repo;
+        : searchConfig.urls.repo;
     dom.declRoomGithubLink.hidden = false;
     dom.declRoomGithubLink.href = ghUrl;
     dom.declRoomGithubLink.textContent = hit.kind === "manuscript" && /\.pdf$/i.test(ghUrl) ? "Open PDF \u2197" : "View on GitHub \u2197";
@@ -4217,7 +4217,7 @@
     closeOpfsInspector();
     state.rangeEvents = [];
     try {
-      await rpc({ op: "clearCache", store: atlasConfig.storeName }).catch(() => {});
+      await rpc({ op: "clearCache", store: searchConfig.storeName }).catch(() => {});
     } catch (_) {}
     await hydrateAndBoot({ force: true });
   });
@@ -5090,7 +5090,7 @@
   }
   if (dom.copySkillBtn) {
     dom.copySkillBtn.addEventListener("click", async () => {
-      const prompt = `Read ${atlasConfig.urls.skill} and use the ${atlasConfig.branding.shortName} TreeDB object-store index (3.77M+ Lean 4 theorems, 24k+ formalized papers, authors & corrections) for mathematical research.`;
+      const prompt = `Read ${searchConfig.urls.skill} and use the ${searchConfig.branding.shortName} TreeDB object-store index (3.77M+ Lean 4 theorems, 24k+ formalized papers, authors & corrections) for mathematical research.`;
       try {
         await navigator.clipboard.writeText(prompt);
         dom.copySkillBtn.textContent = "Copied Skill Prompt \u2713";
@@ -5153,8 +5153,8 @@
   });
 
   async function startApp() {
-    const cfg = await loadAtlasConfig();
-    applyAtlasConfig(cfg);
+    const cfg = await loadSearchConfig();
+    applySearchConfig(cfg);
     await hydrateAndBoot({ force: false });
   }
 

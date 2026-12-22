@@ -1,4 +1,4 @@
-package atlascore_test
+package objsearch_test
 
 import (
 	"context"
@@ -10,15 +10,15 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/snissn/frontier-math/tools/internal/atlascore"
+	"github.com/snissn/frontier-math/tools/internal/objsearch"
 )
 
 func TestMiniCorpusFixtureEndToEnd(t *testing.T) {
 	fixtureDir := filepath.Join("testdata", "mini_corpus")
-	cfgPath := filepath.Join(fixtureDir, "atlas.config.json")
+	cfgPath := filepath.Join(fixtureDir, "search.config.json")
 	docsPath := filepath.Join(fixtureDir, "documents.jsonl")
 
-	cfg, err := atlascore.LoadConfig(cfgPath)
+	cfg, err := objsearch.LoadConfig(cfgPath)
 	if err != nil {
 		t.Fatalf("LoadConfig(%q): %v", cfgPath, err)
 	}
@@ -29,7 +29,7 @@ func TestMiniCorpusFixtureEndToEnd(t *testing.T) {
 		t.Fatalf("cfg.URLTemplate = %q, want %q", cfg.URLTemplate, "https://treedb.dev/blog/{slug}")
 	}
 
-	adapter := atlascore.NewJSONLAdapter(cfg.URLTemplate)
+	adapter := objsearch.NewJSONLAdapter(cfg.URLTemplate)
 	docs, err := adapter.Load(context.Background(), docsPath)
 	if err != nil {
 		t.Fatalf("adapter.Load(%q): %v", docsPath, err)
@@ -66,7 +66,7 @@ func TestMiniCorpusFixtureEndToEnd(t *testing.T) {
 		}
 	}
 
-	// Verify facet extraction against facets declared in atlas.config.json.
+	// Verify facet extraction against facets declared in search.config.json.
 	facetCounts := make(map[string]map[string]int, len(cfg.Facets))
 	for _, f := range cfg.Facets {
 		facetCounts[f.ID] = make(map[string]int)
@@ -93,13 +93,13 @@ func TestMiniCorpusFixtureEndToEnd(t *testing.T) {
 	}
 }
 
-func TestAtlasCoreHasNoLeanParseImport(t *testing.T) {
+func TestObjSearchHasNoLeanParseImport(t *testing.T) {
 	files, err := filepath.Glob("*.go")
 	if err != nil {
 		t.Fatalf("glob *.go: %v", err)
 	}
 	if len(files) == 0 {
-		t.Fatal("expected Go source files in atlascore package")
+		t.Fatal("expected Go source files in objsearch package")
 	}
 
 	fset := token.NewFileSet()
@@ -119,11 +119,11 @@ func TestAtlasCoreHasNoLeanParseImport(t *testing.T) {
 				t.Fatalf("unquote import %s in %s: %v", imp.Path.Value, file, err)
 			}
 			if strings.Contains(path, "leanparse") {
-				t.Fatalf("atlascore file %s must not import leanparse (found %q)", file, path)
+				t.Fatalf("objsearch file %s must not import leanparse (found %q)", file, path)
 			}
 		}
 	}
 	if checked == 0 {
-		t.Fatal("expected at least one non-test Go file in atlascore")
+		t.Fatal("expected at least one non-test Go file in objsearch")
 	}
 }

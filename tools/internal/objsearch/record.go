@@ -1,4 +1,4 @@
-package atlascore
+package objsearch
 
 import (
 	"cmp"
@@ -8,7 +8,7 @@ import (
 	"strings"
 )
 
-// Document is the generic corpus record consumed by Atlas adapters and indexers.
+// Document is the generic corpus record consumed by Object-Storage Search adapters and indexers.
 type Document struct {
 	ID      string              `json:"id"`
 	Title   string              `json:"title"`
