@@ -32,11 +32,41 @@
       kind: "Declaration kind",
       sort: "Sort order"
     },
+    tabs: {
+      areas: "Areas",
+      authors: "Authors",
+      repos: "Sources & Repos",
+      corrections: "Lean Corrections",
+      search: "Search Declarations",
+      dirAreas: "Mathematical Areas",
+      dirRepos: "Sources & Repos",
+      dirAuthors: "Authors & Graph",
+      dirCorrections: "Lean Corrections"
+    },
+    emptyState: {
+      title: "No matching declarations",
+      description: "Try broadening your query, removing a facet filter, or searching by short symbol name.",
+      actionLabel: "Clear search & filters"
+    },
     plugins: ["lean-proof-graph"]
   };
 
+  function isPluginEnabled(name, cfg = searchConfig) {
+    if (!cfg || !name) return false;
+    if (Array.isArray(cfg.plugins)) return cfg.plugins.includes(name);
+    return cfg.plugin === name;
+  }
+
   function mergeSearchConfig(raw) {
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) return DEFAULT_SEARCH_CONFIG;
+    let plugins;
+    if (Array.isArray(raw.plugins)) {
+      plugins = raw.plugins.filter(p => typeof p === "string" && p);
+    } else if (typeof raw.plugin === "string" && raw.plugin) {
+      plugins = [raw.plugin];
+    } else {
+      plugins = DEFAULT_SEARCH_CONFIG.plugins.slice();
+    }
     return {
       schemaVersion: typeof raw.schemaVersion === "number" ? raw.schemaVersion : DEFAULT_SEARCH_CONFIG.schemaVersion,
       id: typeof raw.id === "string" && raw.id ? raw.id : DEFAULT_SEARCH_CONFIG.id,
@@ -44,7 +74,9 @@
       branding: Object.assign({}, DEFAULT_SEARCH_CONFIG.branding, raw.branding && typeof raw.branding === "object" && !Array.isArray(raw.branding) ? raw.branding : null),
       urls: Object.assign({}, DEFAULT_SEARCH_CONFIG.urls, raw.urls && typeof raw.urls === "object" && !Array.isArray(raw.urls) ? raw.urls : null),
       facets: Object.assign({}, DEFAULT_SEARCH_CONFIG.facets, raw.facets && typeof raw.facets === "object" && !Array.isArray(raw.facets) ? raw.facets : null),
-      plugins: Array.isArray(raw.plugins) ? raw.plugins.filter(p => typeof p === "string" && p) : DEFAULT_SEARCH_CONFIG.plugins.slice()
+      tabs: Object.assign({}, DEFAULT_SEARCH_CONFIG.tabs, raw.tabs && typeof raw.tabs === "object" && !Array.isArray(raw.tabs) ? raw.tabs : null),
+      emptyState: Object.assign({}, DEFAULT_SEARCH_CONFIG.emptyState, raw.emptyState && typeof raw.emptyState === "object" && !Array.isArray(raw.emptyState) ? raw.emptyState : null),
+      plugins
     };
   }
 
@@ -74,15 +106,25 @@
       if (searchConfig.branding.ariaLabel) brandReset.setAttribute("aria-label", searchConfig.branding.ariaLabel);
     }
 
+    const headerRepoLink = document.getElementById("header-repo-link");
+    if (headerRepoLink && searchConfig.urls.repo) {
+      headerRepoLink.href = searchConfig.urls.repo;
+    }
+
     const headerReleaseLink = document.getElementById("header-release-link");
     if (headerReleaseLink && searchConfig.urls.releaseTag) {
       headerReleaseLink.href = searchConfig.urls.releaseTag;
     }
 
+    const headerParentLink = document.getElementById("header-parent-link");
+    if (headerParentLink && searchConfig.urls.parent) {
+      headerParentLink.href = searchConfig.urls.parent;
+    }
+
     if (searchConfig.urls.skill) {
-      const skillLink = typeof document.querySelector === "function"
+      const skillLink = (typeof document.querySelector === "function"
         ? document.querySelector('a[href="./SKILL.md"]')
-        : null;
+        : null) || document.getElementById("skill-link");
       if (skillLink) {
         skillLink.href = searchConfig.urls.skill;
       }
@@ -90,6 +132,34 @@
       if (copySkillBtn && copySkillBtn.dataset) {
         copySkillBtn.dataset.skillUrl = searchConfig.urls.skill;
       }
+    }
+
+    if (searchConfig.tabs) {
+      const tabEls = [
+        ["ws-nav-areas", searchConfig.tabs.areas],
+        ["ws-nav-authors", searchConfig.tabs.authors],
+        ["ws-nav-repos", searchConfig.tabs.repos],
+        ["ws-nav-corrections", searchConfig.tabs.corrections],
+        ["ws-nav-search", searchConfig.tabs.search],
+        ["dir-label-areas", searchConfig.tabs.dirAreas],
+        ["dir-label-repos", searchConfig.tabs.dirRepos],
+        ["dir-label-authors", searchConfig.tabs.dirAuthors],
+        ["dir-label-corrections", searchConfig.tabs.dirCorrections],
+      ];
+      for (const [id, label] of tabEls) {
+        if (!label) continue;
+        const el = document.getElementById(id);
+        if (el) el.textContent = label;
+      }
+    }
+
+    if (searchConfig.emptyState) {
+      const emptyTitle = document.getElementById("empty-state-title");
+      if (emptyTitle && searchConfig.emptyState.title) emptyTitle.textContent = searchConfig.emptyState.title;
+      const emptyDesc = document.getElementById("empty-state-desc");
+      if (emptyDesc && searchConfig.emptyState.description) emptyDesc.textContent = searchConfig.emptyState.description;
+      const emptyBtn = document.getElementById("empty-clear-btn");
+      if (emptyBtn && searchConfig.emptyState.actionLabel) emptyBtn.textContent = searchConfig.emptyState.actionLabel;
     }
 
     if (typeof document.querySelector === "function") {
@@ -137,6 +207,7 @@
     window.loadSearchConfig = loadSearchConfig;
     window.applySearchConfig = applySearchConfig;
     window.resolveManifestUrl = resolveManifestUrl;
+    window.isPluginEnabled = isPluginEnabled;
   }
   const PAGE_SIZE = 25;
   const SOURCE_CONTEXT_LINES = 25;
@@ -2810,18 +2881,23 @@
       return String(a.name || "").localeCompare(String(b.name || ""));
     });
 
-    if (dom.paperRoomGraphSection && dom.paperRoomGraphContainer && window.ProofBlueprintGraph) {
-      let pGraph = null;
-      if (paperGraph && typeof window.ProofBlueprintGraph.fromPrecomputedPaperGraph === "function") {
-        pGraph = window.ProofBlueprintGraph.fromPrecomputedPaperGraph(paperGraph, sorted);
-      } else {
-        pGraph = window.ProofBlueprintGraph.extractPaperBlueprintGraph(sorted);
-      }
-      if (pGraph && Array.isArray(pGraph.edges) && pGraph.edges.length > 0 && pGraph.nodes.length >= 2) {
-        const rendered = window.ProofBlueprintGraph.renderBlueprintDAG(dom.paperRoomGraphContainer, pGraph, {
-          onSelectNode: decl => openDeclRoom(decl, { fromPaper: paper })
-        });
-        dom.paperRoomGraphSection.hidden = !rendered;
+    if (dom.paperRoomGraphSection && dom.paperRoomGraphContainer) {
+      if (isPluginEnabled("lean-proof-graph") && window.ProofBlueprintGraph) {
+        let pGraph = null;
+        if (paperGraph && typeof window.ProofBlueprintGraph.fromPrecomputedPaperGraph === "function") {
+          pGraph = window.ProofBlueprintGraph.fromPrecomputedPaperGraph(paperGraph, sorted);
+        } else {
+          pGraph = window.ProofBlueprintGraph.extractPaperBlueprintGraph(sorted);
+        }
+        if (pGraph && Array.isArray(pGraph.edges) && pGraph.edges.length > 0 && pGraph.nodes.length >= 2) {
+          const rendered = window.ProofBlueprintGraph.renderBlueprintDAG(dom.paperRoomGraphContainer, pGraph, {
+            onSelectNode: decl => openDeclRoom(decl, { fromPaper: paper })
+          });
+          dom.paperRoomGraphSection.hidden = !rendered;
+        } else {
+          dom.paperRoomGraphSection.hidden = true;
+          dom.paperRoomGraphContainer.textContent = "";
+        }
       } else {
         dom.paperRoomGraphSection.hidden = true;
         dom.paperRoomGraphContainer.textContent = "";
@@ -3223,7 +3299,7 @@
     let cachedSourceText = null;
     let cachedSiblings = Array.isArray(preloadedSiblings) ? preloadedSiblings : null;
     const tryRenderProofGraph = () => {
-      if (seq !== inspectSeq || !dom.declRoomGraphSection || !dom.declRoomGraphContainer || !window.ProofBlueprintGraph) return;
+      if (seq !== inspectSeq || !dom.declRoomGraphSection || !dom.declRoomGraphContainer || !isPluginEnabled("lean-proof-graph") || !window.ProofBlueprintGraph) return;
       if (!Array.isArray(cachedSiblings) || cachedSiblings.length < 2) return;
       const graph = window.ProofBlueprintGraph.extractModuleProofGraph(cachedSourceText, cachedSiblings, hit);
       if (graph && Array.isArray(graph.edges) && graph.edges.length > 0 && graph.nodes.length >= 2) {

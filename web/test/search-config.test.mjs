@@ -213,6 +213,7 @@ function loadAppForConfig(fetchImpl, { href = "https://math.treedb.dev/" } = {})
     loadSearchConfig: windowObj.loadSearchConfig,
     applySearchConfig: windowObj.applySearchConfig,
     resolveManifestUrl: windowObj.resolveManifestUrl,
+    isPluginEnabled: windowObj.isPluginEnabled,
     documentObj,
     metaDesc,
     skillLink,
@@ -246,6 +247,18 @@ test("search.config.json has valid schema and required frontier-math keys", () =
   for (const key of ["searchMode", "lab", "repo", "corrections", "area", "author", "kind", "sort"]) {
     assert.equal(typeof config.facets[key], "string", `facets.${key} must be a string`);
     assert.ok(config.facets[key].length > 0, `facets.${key} must be non-empty`);
+  }
+
+  assert.ok(config.tabs && typeof config.tabs === "object");
+  for (const key of ["areas", "authors", "repos", "corrections", "search", "dirAreas", "dirRepos", "dirAuthors", "dirCorrections"]) {
+    assert.equal(typeof config.tabs[key], "string", `tabs.${key} must be a string`);
+    assert.ok(config.tabs[key].length > 0, `tabs.${key} must be non-empty`);
+  }
+
+  assert.ok(config.emptyState && typeof config.emptyState === "object");
+  for (const key of ["title", "description", "actionLabel"]) {
+    assert.equal(typeof config.emptyState[key], "string", `emptyState.${key} must be a string`);
+    assert.ok(config.emptyState[key].length > 0, `emptyState.${key} must be non-empty`);
   }
 
   assert.ok(Array.isArray(config.plugins));
@@ -342,6 +355,58 @@ test("startup awaits search.config.json and applies branding, facets, store, and
   assert.equal(env.facetLabels.author.textContent, "Researchers");
   assert.equal(env.facetLabels.kind.textContent, "Entry type");
   assert.equal(env.facetLabels.sort.textContent, "Order");
+});
+
+test("applySearchConfig propagates repo/parent links, tab labels, empty states, and plugin gating", () => {
+  const env = loadAppForConfig(async () => ({ ok: false, status: 404, headers: { get: () => null }, json: async () => ({}) }));
+
+  env.applySearchConfig({
+    id: "non-math",
+    urls: {
+      repo: "https://github.com/example/non-math",
+      parent: "https://example.org",
+      skill: "https://example.org/SKILL.md",
+    },
+    tabs: {
+      areas: "Topics",
+      authors: "People",
+      repos: "Sources",
+      corrections: "Audits",
+      search: "Search Records",
+      dirAreas: "All Topics",
+      dirRepos: "All Sources",
+      dirAuthors: "All People",
+      dirCorrections: "All Audits",
+    },
+    emptyState: {
+      title: "No records found",
+      description: "Try a different keyword.",
+      actionLabel: "Reset filters",
+    },
+    plugins: [],
+  });
+
+  assert.equal(env.getEl("header-repo-link").href, "https://github.com/example/non-math");
+  assert.equal(env.getEl("header-parent-link").href, "https://example.org");
+  assert.equal(env.getEl("ws-nav-areas").textContent, "Topics");
+  assert.equal(env.getEl("ws-nav-authors").textContent, "People");
+  assert.equal(env.getEl("ws-nav-repos").textContent, "Sources");
+  assert.equal(env.getEl("ws-nav-corrections").textContent, "Audits");
+  assert.equal(env.getEl("ws-nav-search").textContent, "Search Records");
+  assert.equal(env.getEl("dir-label-areas").textContent, "All Topics");
+  assert.equal(env.getEl("dir-label-repos").textContent, "All Sources");
+  assert.equal(env.getEl("dir-label-authors").textContent, "All People");
+  assert.equal(env.getEl("dir-label-corrections").textContent, "All Audits");
+  assert.equal(env.getEl("empty-state-title").textContent, "No records found");
+  assert.equal(env.getEl("empty-state-desc").textContent, "Try a different keyword.");
+  assert.equal(env.getEl("empty-clear-btn").textContent, "Reset filters");
+
+  // Optional lean-proof-graph plugin gating
+  assert.equal(env.isPluginEnabled("lean-proof-graph"), false);
+  env.applySearchConfig({ id: "fm-array", plugins: ["lean-proof-graph"] });
+  assert.equal(env.isPluginEnabled("lean-proof-graph"), true);
+  env.applySearchConfig({ id: "fm-single", plugin: "lean-proof-graph" });
+  assert.equal(env.isPluginEnabled("lean-proof-graph"), true);
 });
 
 test("resolveManifestUrl preserves relative default for subdirectory deployments and allows root-relative override", () => {

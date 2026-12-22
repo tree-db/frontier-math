@@ -76,7 +76,7 @@ func runWithStdin(args []string, stdin io.Reader, stdout, stderr io.Writer) erro
 
 func usage(w io.Writer) {
 	fmt.Fprintln(w, `Usage:
-  treedb-index build        --repo <dir> --out <dir> [--sources-json <file>] [--work-dir <dir>] [--commit <sha>] [--max-pack-mb 750] [--max-decls-per-file 0] [--semantic-docs-out <file>] [--no-pack]
+  treedb-index build        --repo <dir> --out <dir> [--sources-json <file>] [--config <file>] [--work-dir <dir>] [--commit <sha>] [--max-pack-mb 750] [--max-decls-per-file 0] [--semantic-docs-out <file>] [--no-pack]
   treedb-index embed-import --work-dir <dir> --vocab-bin <file> --docs-bin <file> [--model <name>] [--out <dir>] [--max-pack-mb 750]
   treedb-index verify       --pack <tar.gz> [--max-pack-mb 750]
   treedb-index mcp          [--remote <manifest-url> | --db <dir> | --pack <tar.gz>] [--cache-dir <dir>]
@@ -86,7 +86,7 @@ func usage(w io.Writer) {
   treedb-index paper        (--db <dir> | --pack <tar.gz> | --remote <manifest-url>) [--cache-dir <dir>] --id <paperID> [--limit 60]
   treedb-index authors      (--db <dir> | --pack <tar.gz> | --remote <manifest-url>) [--cache-dir <dir>] [--q <query>] [--limit 60] [--offset 0]
   treedb-index author       (--db <dir> | --pack <tar.gz> | --remote <manifest-url>) [--cache-dir <dir>] --norm <norm>
-  treedb-index stats        (--db <dir> | --pack <tar.gz> | --remote <manifest-url>) [--cache-dir <dir>]`)
+  treedb-index stats        (--db <dir> | --pack <tar.gz> | --remote <manifest-url>) [--cache-dir <dir>] [--config <file>]`)
 }
 
 // openEngine opens a read-only TreeDB Engine from an unpacked directory (--db),
@@ -219,6 +219,7 @@ func runBuild(args []string, _ io.Writer, stderr io.Writer) error {
 	fs.SetOutput(stderr)
 	repoDir := fs.String("repo", ".", "path to single formal-papers repository root")
 	sourcesJSON := fs.String("sources-json", "", "path to JSON array of multi-repo SourceSpec entries")
+	configPath := fs.String("config", "", "optional path to search.config.json (objsearch.SearchConfig or web envelope)")
 	outDir := fs.String("out", "", "output directory for formal-papers-treedb.tar.gz, manifest.json, SHA256SUMS")
 	workDir := fs.String("work-dir", "", "optional scratch work directory for TreeDB (defaults to temp dir)")
 	commitSHA := fs.String("commit", "", "git commit SHA to stamp in manifest")
@@ -234,6 +235,12 @@ func runBuild(args []string, _ io.Writer, stderr io.Writer) error {
 	}
 	if *noPack && *workDir == "" {
 		return errors.New("--work-dir is required when --no-pack is set")
+	}
+
+	if *configPath != "" {
+		if _, err := searchdb.LoadSearchConfig(*configPath); err != nil {
+			return err
+		}
 	}
 
 	scratch := *workDir
@@ -630,11 +637,21 @@ func runStats(args []string, stdout, stderr io.Writer) error {
 	packPath := fs.String("pack", "", "path to formal-papers-treedb.tar.gz (mutually exclusive with --db and --remote)")
 	remoteURL := fs.String("remote", "", "manifest.json URL for zero-download HTTP Range streaming (mutually exclusive with --db and --pack)")
 	cacheDir := fs.String("cache-dir", "", "optional cache directory for --remote metadata and Range blocks")
+	configPath := fs.String("config", "", "optional path to search.config.json (objsearch.SearchConfig or web envelope)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if err := checkNoExtraArgs(fs); err != nil {
 		return err
+	}
+
+	cfg := searchdb.DefaultSearchConfig()
+	if *configPath != "" {
+		var err error
+		cfg, err = searchdb.LoadSearchConfig(*configPath)
+		if err != nil {
+			return err
+		}
 	}
 
 	eng, cleanup, err := openEngine(context.Background(), *dbDir, *packPath, *remoteURL, *cacheDir)
@@ -643,5 +660,7 @@ func runStats(args []string, stdout, stderr io.Writer) error {
 	}
 	defer cleanup()
 
-	return writeJSON(stdout, eng.Stats())
+	stats := eng.Stats()
+	stats.Config = &cfg
+	return writeJSON(stdout, stats)
 }

@@ -837,3 +837,77 @@ func TestDirectBuildPreparesOnlyForPublication(t *testing.T) {
 		}
 	}
 }
+
+func TestCLI_StatsConfigPropagation(t *testing.T) {
+	fx := setupTestIndex(t)
+
+	// Default config metadata exposed cleanly via objsearch.
+	var out, errBuf bytes.Buffer
+	if err := run([]string{"stats", "--db", fx.dbDir}, &out, &errBuf); err != nil {
+		t.Fatalf("stats default config failed: %v", err)
+	}
+	var defaultStats searchdb.StatsResult
+	if err := json.Unmarshal(out.Bytes(), &defaultStats); err != nil {
+		t.Fatalf("unmarshal default stats: %v", err)
+	}
+	if defaultStats.Config == nil || defaultStats.Config.ID != "frontier-math" {
+		t.Fatalf("expected default objsearch config frontier-math, got %+v", defaultStats.Config)
+	}
+
+	// Custom search.config.json (web envelope format) propagates to CLI stats output.
+	cfgPath := filepath.Join(t.TempDir(), "search.config.json")
+	customCfg := `{
+		"schemaVersion": 1,
+		"id": "bio-atlas",
+		"storeName": "bio-v1",
+		"branding": {
+			"shortName": "Bio Atlas",
+			"description": "Custom bio corpus search."
+		},
+		"urls": {
+			"site": "https://bio.example.org",
+			"repo": "https://github.com/example/bio-atlas",
+			"manifest": "https://bio.example.org/release/v1/manifest.json"
+		},
+		"facets": {
+			"area": "Topics"
+		},
+		"tabs": {
+			"areas": "Topics"
+		}
+	}`
+	if err := os.WriteFile(cfgPath, []byte(customCfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	out.Reset()
+	errBuf.Reset()
+	if err := run([]string{"stats", "--db", fx.dbDir, "--config", cfgPath}, &out, &errBuf); err != nil {
+		t.Fatalf("stats --config failed: %v", err)
+	}
+	var customStats searchdb.StatsResult
+	if err := json.Unmarshal(out.Bytes(), &customStats); err != nil {
+		t.Fatalf("unmarshal custom stats: %v", err)
+	}
+	if customStats.Config == nil || customStats.Config.ID != "bio-atlas" || customStats.Config.Name != "Bio Atlas" {
+		t.Fatalf("expected propagated config bio-atlas / Bio Atlas, got %+v", customStats.Config)
+	}
+	if customStats.Config.SiteURL != "https://bio.example.org" || customStats.Config.RepoURL != "https://github.com/example/bio-atlas" {
+		t.Fatalf("expected propagated URLs, got %+v", customStats.Config)
+	}
+	if len(customStats.Config.Facets) != 1 || customStats.Config.Facets[0].Label != "Topics" {
+		t.Fatalf("expected propagated facet label, got %+v", customStats.Config.Facets)
+	}
+	if len(customStats.Config.Tabs) != 1 || customStats.Config.Tabs[0].Label != "Topics" {
+		t.Fatalf("expected propagated tab label, got %+v", customStats.Config.Tabs)
+	}
+
+	// Invalid --config fails cleanly.
+	badCfgPath := filepath.Join(t.TempDir(), "bad.config.json")
+	if err := os.WriteFile(badCfgPath, []byte(`{"invalid": true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := run([]string{"stats", "--db", fx.dbDir, "--config", badCfgPath}, &out, &errBuf); err == nil {
+		t.Fatal("expected error for invalid --config")
+	}
+}

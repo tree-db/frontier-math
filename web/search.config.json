@@ -28,5 +28,21 @@
     "kind": "Declaration kind",
     "sort": "Sort order"
   },
+  "tabs": {
+    "areas": "Areas",
+    "authors": "Authors",
+    "repos": "Sources & Repos",
+    "corrections": "Lean Corrections",
+    "search": "Search Declarations",
+    "dirAreas": "Mathematical Areas",
+    "dirRepos": "Sources & Repos",
+    "dirAuthors": "Authors & Graph",
+    "dirCorrections": "Lean Corrections"
+  },
+  "emptyState": {
+    "title": "No matching declarations",
+    "description": "Try broadening your query, removing a facet filter, or searching by short symbol name.",
+    "actionLabel": "Clear search & filters"
+  },
   "plugins": ["lean-proof-graph"]
 }

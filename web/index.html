@@ -58,9 +58,9 @@
       </div>
 
       <nav class="header-nav" aria-label="External links">
-        <a href="https://github.com/tree-db/frontier-math" target="_blank" rel="noopener noreferrer">GitHub Repo</a>
+        <a id="header-repo-link" href="https://github.com/tree-db/frontier-math" target="_blank" rel="noopener noreferrer">GitHub Repo</a>
         <a id="header-release-link" href="https://github.com/tree-db/frontier-math/releases/tag/treedb-index-latest" target="_blank" rel="noopener noreferrer">Release Pack</a>
-        <a href="https://treedb.dev" target="_blank" rel="noopener noreferrer">treedb.dev</a>
+        <a id="header-parent-link" href="https://treedb.dev" target="_blank" rel="noopener noreferrer">treedb.dev</a>
       </nav>
 
       <div class="header-status">
@@ -167,7 +167,7 @@
                 <div class="agent-cta-menu" id="agent-cta-menu" role="menu">
                   <button id="copy-skill-btn" class="agent-cta-item" type="button" role="menuitem">Copy Agent Skill Prompt</button>
                   <button id="copy-mcp-btn" class="agent-cta-item" type="button" role="menuitem">Copy CLI / Pack Snippet</button>
-                  <a class="agent-cta-item" href="./SKILL.md" target="_blank" rel="noopener noreferrer" role="menuitem">View SKILL.md &#8599;</a>
+                  <a id="skill-link" class="agent-cta-item" href="./SKILL.md" target="_blank" rel="noopener noreferrer" role="menuitem">View SKILL.md &#8599;</a>
                 </div>
               </div>
             </div>
@@ -348,19 +348,19 @@
         <section id="atlas-view" class="atlas-view" aria-label="Directory of Formalized Math Indexes" hidden>
           <div class="directory-nav-bar" role="tablist" aria-label="Browse index views">
             <button id="dir-tab-areas" class="dir-tab is-active" type="button" role="tab" aria-selected="true" data-dir-tab="areas">
-              <span>Mathematical Areas</span>
+              <span id="dir-label-areas">Mathematical Areas</span>
               <span id="dir-count-areas" class="dir-tab-count tabular"></span>
             </button>
             <button id="dir-tab-repos" class="dir-tab" type="button" role="tab" aria-selected="false" data-dir-tab="repos">
-              <span>Sources &amp; Repos</span>
+              <span id="dir-label-repos">Sources &amp; Repos</span>
               <span id="dir-count-repos" class="dir-tab-count tabular"></span>
             </button>
             <button id="dir-tab-authors" class="dir-tab" type="button" role="tab" aria-selected="false" data-dir-tab="authors">
-              <span>Authors &amp; Graph</span>
+              <span id="dir-label-authors">Authors &amp; Graph</span>
               <span id="dir-count-authors" class="dir-tab-count tabular"></span>
             </button>
             <button id="dir-tab-corrections" class="dir-tab" type="button" role="tab" aria-selected="false" data-dir-tab="corrections">
-              <span>Lean Corrections</span>
+              <span id="dir-label-corrections">Lean Corrections</span>
               <span id="dir-count-corrections" class="dir-tab-count tabular"></span>
             </button>
           </div>
@@ -609,8 +609,8 @@
           <div id="results-list" class="results-list" role="listbox" aria-label="Matching Lean 4 declarations"></div>
 
           <div id="empty-state" class="tactile-card empty-state" hidden>
-            <h3>No matching declarations</h3>
-            <p>Try broadening your query, removing a facet filter, or searching by short symbol name.</p>
+            <h3 id="empty-state-title">No matching declarations</h3>
+            <p id="empty-state-desc">Try broadening your query, removing a facet filter, or searching by short symbol name.</p>
             <button id="empty-clear-btn" class="tactile-btn tactile-btn--primary tactile-btn--sm" type="button">Clear search &amp; filters</button>
           </div>
 
