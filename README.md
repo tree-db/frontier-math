@@ -1,8 +1,16 @@
-# Frontier AI Lab Formal Math Atlas (`math.treedb.dev`)
+# Frontier AI Lab Formal Math Search (`math.treedb.dev`)
 
-The Atlas builds a searchable TreeDB snapshot of formal-math papers. The CLI,
-MCP server and browser share the upstream remote reader. The browser runs
-Go WASM in a worker and caches requested ranges in OPFS.
+**Object-Storage Search** for formal-math papers. This repository is a thin
+domain wrapper over [`github.com/tree-db/objsearch@v0.1.0`](https://github.com/tree-db/objsearch)
+and [`web/search.config.json`](web/search.config.json), using `leanparse` and
+`proof_graph.js` as its math plugin. The CLI, MCP server, and browser share the
+upstream remote reader; the browser runs Go WASM in a worker and caches
+requested ranges in OPFS.
+
+See [`docs/EXTENDING.md`](docs/EXTENDING.md) to adapt the same
+Object-Storage Search contract to non-math corpora. Sibling wrappers include
+[`pequalnp.treedb.dev`](https://pequalnp.treedb.dev) and
+[`law.treedb.dev`](https://law.treedb.dev).
 
 `math.treedb.dev` serves the web app and WASM assets from Cloudflare Workers
 Static Assets (`cloudflare/site`, excluding `release/`, `test/`, and `CNAME`)
